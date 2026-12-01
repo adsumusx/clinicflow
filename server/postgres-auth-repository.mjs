@@ -423,6 +423,10 @@ function mapResourceRow(kind, row) {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
+  if (kind === 'modalities') return {
+    ...common,
+    color: row.color ?? null,
+  }
   if (kind === 'services') return {
     ...common,
     modalityId: row.modality_id,
@@ -431,6 +435,7 @@ function mapResourceRow(kind, row) {
     category: row.category ?? null,
     costCenter: row.cost_center ?? null,
     priceCents: row.price_cents == null ? null : Number(row.price_cents),
+    color: row.color ?? null,
   }
   if (kind === 'rooms') return {
     ...common,
@@ -501,6 +506,12 @@ function mapAvailability(row) {
     timezone: row.timezone,
     label: row.label,
     clientLimit: row.client_limit,
+    modalityId: row.modality_id ?? null,
+    modalityName: row.modality_name ?? null,
+    serviceId: row.service_id ?? null,
+    serviceName: row.service_name ?? null,
+    attendanceMode: row.attendance_mode ?? null,
+    color: row.rule_color ?? null,
     active: row.active,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -521,7 +532,10 @@ function mapAppointment(row) {
     unit: { id: row.unit_id, name: row.unit_name, timezone: row.unit_timezone },
     service: {
       id: row.service_id, name: row.service_name, durationMinutes: row.duration_minutes,
+      color: row.service_color ?? null,
     },
+    modalityId: row.modality_id ?? null,
+    grid: row.grid_id ? { id: row.grid_id, name: row.grid_name, purpose: row.grid_purpose ?? 'regular' } : null,
     professional: {
       id: row.professional_id,
       displayName: row.professional_name,
@@ -565,7 +579,16 @@ function mapAppointment(row) {
 
 const appointmentSelect = `
   SELECT appointment.*, unit.name AS unit_name, unit.timezone AS unit_timezone,
-         service.name AS service_name, service.duration_minutes,
+         CASE
+           WHEN appointment.modality_id IS NOT NULL THEN class_modality.name
+           ELSE service.name
+         END AS service_name,
+         COALESCE(class_modality.color, service.color, service_modality.color) AS service_color,
+         grid.id AS grid_id, grid.name AS grid_name, grid.purpose AS grid_purpose,
+         COALESCE(
+           service.duration_minutes,
+           GREATEST(1, round(extract(epoch FROM (appointment.ends_at - appointment.starts_at)) / 60)::int)
+         ) AS duration_minutes,
          professional.display_name AS professional_name,
          professional.registration_number AS professional_registration_number,
          room.name AS room_name,
@@ -641,7 +664,16 @@ const appointmentSelect = `
             AND occupied.status IN ('booked', 'confirmed', 'attended')) AS occupancy
   FROM appointments appointment
   JOIN units unit ON unit.organization_id = appointment.organization_id AND unit.id = appointment.unit_id
-  JOIN services service ON service.organization_id = appointment.organization_id AND service.id = appointment.service_id
+  LEFT JOIN services service ON service.organization_id = appointment.organization_id AND service.id = appointment.service_id
+  LEFT JOIN modalities service_modality
+    ON service_modality.organization_id = service.organization_id
+   AND service_modality.id = service.modality_id
+  LEFT JOIN modalities class_modality
+    ON class_modality.organization_id = appointment.organization_id
+   AND class_modality.id = appointment.modality_id
+  LEFT JOIN schedule_grids grid
+    ON grid.organization_id = appointment.organization_id
+   AND grid.recurrence_rule_id = appointment.recurrence_rule_id
   JOIN professionals professional
     ON professional.organization_id = appointment.organization_id AND professional.id = appointment.professional_id
   LEFT JOIN rooms room ON room.organization_id = appointment.organization_id AND room.id = appointment.room_id
@@ -779,7 +811,11 @@ const waitlistEntrySelect = `
             AND ahead.status IN ('queued', 'offered')
             AND ahead.queue_position <= entry.queue_position) AS position,
          appointment.starts_at, appointment.ends_at,
-         service.id AS service_id, service.name AS service_name,
+         COALESCE(service.id, class_modality.id) AS service_id,
+         CASE
+           WHEN appointment.modality_id IS NOT NULL THEN class_modality.name
+           ELSE service.name
+         END AS service_name,
          professional.id AS professional_id, professional.display_name AS professional_name,
          professional.registration_number AS professional_registration_number,
          unit.id AS unit_id, unit.name AS unit_name, unit.timezone AS unit_timezone,
@@ -790,8 +826,11 @@ const waitlistEntrySelect = `
   JOIN appointments appointment
     ON appointment.organization_id = entry.organization_id
    AND appointment.id = entry.appointment_id
-  JOIN services service
+  LEFT JOIN services service
     ON service.organization_id = appointment.organization_id AND service.id = appointment.service_id
+  LEFT JOIN modalities class_modality
+    ON class_modality.organization_id = appointment.organization_id
+   AND class_modality.id = appointment.modality_id
   JOIN professionals professional
     ON professional.organization_id = appointment.organization_id
    AND professional.id = appointment.professional_id
@@ -941,7 +980,11 @@ const ownAppointmentSelect = `
   SELECT appointment.id, participant.id AS participant_id,
          appointment.starts_at, appointment.ends_at, appointment.status,
          participant.status AS participant_status,
-         service.id AS service_id, service.name AS service_name,
+         COALESCE(service.id, class_modality.id) AS service_id,
+         CASE
+           WHEN appointment.modality_id IS NOT NULL THEN class_modality.name
+           ELSE service.name
+         END AS service_name,
          professional.id AS professional_id, professional.display_name AS professional_name,
          professional.registration_number AS professional_registration_number,
          unit.id AS unit_id, unit.name AS unit_name, unit.timezone AS unit_timezone,
@@ -975,8 +1018,11 @@ const ownAppointmentSelect = `
     ON appointment.organization_id = participant.organization_id
    AND appointment.id = participant.appointment_id
   JOIN organizations organization ON organization.id = appointment.organization_id
-  JOIN services service
+  LEFT JOIN services service
     ON service.organization_id = appointment.organization_id AND service.id = appointment.service_id
+  LEFT JOIN modalities class_modality
+    ON class_modality.organization_id = appointment.organization_id
+   AND class_modality.id = appointment.modality_id
   JOIN professionals professional
     ON professional.organization_id = appointment.organization_id
    AND professional.id = appointment.professional_id
@@ -2456,10 +2502,11 @@ export class PostgresAuthRepository {
         JOIN equipment equipment_record
           ON equipment_record.organization_id = allocation.organization_id
          AND equipment_record.id = allocation.equipment_id
-        JOIN services service
+        LEFT JOIN services service
           ON service.organization_id = appointment.organization_id AND service.id = appointment.service_id
         JOIN modalities modality
-          ON modality.organization_id = service.organization_id AND modality.id = service.modality_id
+          ON modality.organization_id = appointment.organization_id
+         AND modality.id = COALESCE(appointment.modality_id, service.modality_id)
         JOIN LATERAL (
           SELECT count(*)::int AS count
           FROM appointment_participants participant
@@ -2695,7 +2742,10 @@ export class PostgresAuthRepository {
         await this.#requirePermission(client, actorUserId, organizationId, 'schedule.read')
         const appointments = await client.query(
           `SELECT appointment.id, participant.id AS participant_id,
-                  service.name AS service_name, unit.name AS unit_name,
+                  CASE
+                    WHEN appointment.modality_id IS NOT NULL THEN class_modality.name
+                    ELSE service.name
+                  END AS service_name, unit.name AS unit_name,
                   professional.display_name AS professional_name,
                   professional.registration_number AS professional_registration_number,
                   appointment.starts_at,
@@ -2704,8 +2754,11 @@ export class PostgresAuthRepository {
            JOIN appointments appointment
              ON appointment.organization_id = participant.organization_id
             AND appointment.id = participant.appointment_id
-           JOIN services service
+           LEFT JOIN services service
              ON service.organization_id = appointment.organization_id AND service.id = appointment.service_id
+           LEFT JOIN modalities class_modality
+             ON class_modality.organization_id = appointment.organization_id
+            AND class_modality.id = appointment.modality_id
            JOIN units unit
              ON unit.organization_id = appointment.organization_id AND unit.id = appointment.unit_id
            JOIN professionals professional
@@ -3609,7 +3662,11 @@ export class PostgresAuthRepository {
       const eligible = await client.query(
         `SELECT appointment.id, appointment.starts_at, appointment.ends_at,
                 appointment.capacity,
-                service.id AS service_id, service.name AS service_name,
+                COALESCE(service.id, class_modality.id) AS service_id,
+                CASE
+                  WHEN appointment.modality_id IS NOT NULL THEN class_modality.name
+                  ELSE service.name
+                END AS service_name,
                 professional.id AS professional_id,
                 professional.display_name AS professional_name,
                 unit.id AS unit_id, unit.name AS unit_name, unit.timezone AS unit_timezone,
@@ -3619,9 +3676,12 @@ export class PostgresAuthRepository {
                    AND occupied.appointment_id = appointment.id
                    AND occupied.status IN ('booked', 'confirmed', 'attended')) AS occupancy
          FROM appointments appointment
-         JOIN services service
+         LEFT JOIN services service
            ON service.organization_id = appointment.organization_id
           AND service.id = appointment.service_id
+         LEFT JOIN modalities class_modality
+           ON class_modality.organization_id = appointment.organization_id
+          AND class_modality.id = appointment.modality_id
          JOIN professionals professional
            ON professional.organization_id = appointment.organization_id
           AND professional.id = appointment.professional_id
@@ -4095,7 +4155,11 @@ export class PostgresAuthRepository {
       const eligible = await client.query(
         `SELECT appointment.id, appointment.starts_at, appointment.ends_at,
                 appointment.capacity,
-                service.id AS service_id, service.name AS service_name,
+                COALESCE(service.id, class_modality.id) AS service_id,
+                CASE
+                  WHEN appointment.modality_id IS NOT NULL THEN class_modality.name
+                  ELSE service.name
+                END AS service_name,
                 professional.id AS professional_id,
                 professional.display_name AS professional_name,
                 unit.id AS unit_id, unit.name AS unit_name, unit.timezone AS unit_timezone,
@@ -4105,9 +4169,12 @@ export class PostgresAuthRepository {
                    AND occupied.appointment_id = appointment.id
                    AND occupied.status IN ('booked', 'confirmed', 'attended')) AS occupancy
          FROM appointments appointment
-         JOIN services service
+         LEFT JOIN services service
            ON service.organization_id = appointment.organization_id
           AND service.id = appointment.service_id
+         LEFT JOIN modalities class_modality
+           ON class_modality.organization_id = appointment.organization_id
+          AND class_modality.id = appointment.modality_id
          JOIN professionals professional
            ON professional.organization_id = appointment.organization_id
           AND professional.id = appointment.professional_id
@@ -5989,16 +6056,16 @@ export class PostgresAuthRepository {
       const actor = await this.#requirePermission(client, actorUserId, organizationId, 'resources.manage')
       let result
       if (kind === 'modalities') result = await client.query(
-        `INSERT INTO modalities (organization_id, name, active) VALUES ($1, $2, $3) RETURNING id`,
-        [organizationId, resource.name, resource.active],
+        `INSERT INTO modalities (organization_id, name, active, color) VALUES ($1, $2, $3, $4) RETURNING id`,
+        [organizationId, resource.name, resource.active, resource.color ?? null],
       )
       if (kind === 'services') result = await client.query(
         `INSERT INTO services
-          (organization_id, modality_id, name, duration_minutes, active, category, cost_center, price_cents)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+          (organization_id, modality_id, name, duration_minutes, active, category, cost_center, price_cents, color)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
         [
           organizationId, resource.modalityId, resource.name, resource.durationMinutes, resource.active,
-          resource.category ?? null, resource.costCenter ?? null, resource.priceCents ?? null,
+          resource.category ?? null, resource.costCenter ?? null, resource.priceCents ?? null, resource.color ?? null,
         ],
       )
       if (kind === 'rooms') result = await client.query(
@@ -6036,19 +6103,20 @@ export class PostgresAuthRepository {
       )
       if (!existing.rowCount) return null
       if (kind === 'modalities') await client.query(
-        `UPDATE modalities SET name = $3, active = $4
+        `UPDATE modalities SET name = $3, active = $4, color = $5
          WHERE organization_id = $1 AND id = $2`,
-        [organizationId, resourceId, resource.name, resource.active],
+        [organizationId, resourceId, resource.name, resource.active, resource.color ?? null],
       )
       if (kind === 'services') await client.query(
         `UPDATE services
          SET modality_id = $3, name = $4, duration_minutes = $5, active = $6,
-             category = $7, cost_center = $8, price_cents = $9
+             category = $7, cost_center = $8, price_cents = $9, color = $10
          WHERE organization_id = $1 AND id = $2`,
         [
           organizationId, resourceId, resource.modalityId, resource.name,
           resource.durationMinutes, resource.active,
           resource.category ?? null, resource.costCenter ?? null, resource.priceCents ?? null,
+          resource.color ?? null,
         ],
       )
       if (kind === 'rooms') await client.query(
@@ -6087,11 +6155,19 @@ export class PostgresAuthRepository {
         throw new ServiceError(403, 'PERMISSION_DENIED', 'O usuário não possui vínculo profissional ativo.')
       }
       const result = await client.query(
-        `SELECT rule.*, professional.display_name AS professional_name, unit.name AS unit_name
+        `SELECT rule.*, professional.display_name AS professional_name, unit.name AS unit_name,
+                modality.name AS modality_name, service.name AS service_name,
+                COALESCE(service.color, modality.color, service_modality.color) AS rule_color
          FROM availability_rules rule
          JOIN professionals professional
            ON professional.organization_id = rule.organization_id AND professional.id = rule.professional_id
          JOIN units unit ON unit.organization_id = rule.organization_id AND unit.id = rule.unit_id
+         LEFT JOIN modalities modality
+           ON modality.organization_id = rule.organization_id AND modality.id = rule.modality_id
+         LEFT JOIN services service
+           ON service.organization_id = rule.organization_id AND service.id = rule.service_id
+         LEFT JOIN modalities service_modality
+           ON service_modality.organization_id = service.organization_id AND service_modality.id = service.modality_id
          WHERE rule.organization_id = $1
            AND ($2::uuid IS NULL OR rule.professional_id = $2)
          ORDER BY rule.active DESC, professional.display_name, rule.weekday NULLS LAST,
@@ -6122,8 +6198,9 @@ export class PostgresAuthRepository {
       const inserted = await client.query(
         `INSERT INTO availability_rules
           (organization_id, professional_id, unit_id, rule_type, kind, weekday,
-           local_start_time, local_end_time, starts_at, ends_at, timezone, label, active, client_limit)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+           local_start_time, local_end_time, starts_at, ends_at, timezone, label, active, client_limit,
+           modality_id, service_id, attendance_mode)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
          RETURNING id`,
         [
           organizationId, availability.professionalId, availability.unitId,
@@ -6131,6 +6208,7 @@ export class PostgresAuthRepository {
           availability.weekday, availability.localStartTime, availability.localEndTime,
           availability.startsAt, availability.endsAt, availability.timezone,
           availability.label, availability.active, availability.clientLimit,
+          availability.modalityId ?? null, availability.serviceId ?? null, availability.attendanceMode ?? null,
         ],
       )
       await ensureAvailabilityKeepsAppointmentsValid(
@@ -6174,7 +6252,7 @@ export class PostgresAuthRepository {
          SET professional_id = $3, unit_id = $4, rule_type = $5, kind = $6,
              weekday = $7, local_start_time = $8, local_end_time = $9,
              starts_at = $10, ends_at = $11, timezone = $12, label = $13, active = $14,
-             client_limit = $15
+             client_limit = $15, modality_id = $16, service_id = $17, attendance_mode = $18
          WHERE organization_id = $1 AND id = $2`,
         [
           organizationId, availabilityId, availability.professionalId, availability.unitId,
@@ -6182,6 +6260,7 @@ export class PostgresAuthRepository {
           availability.weekday, availability.localStartTime, availability.localEndTime,
           availability.startsAt, availability.endsAt, availability.timezone,
           availability.label, availability.active, availability.clientLimit,
+          availability.modalityId ?? null, availability.serviceId ?? null, availability.attendanceMode ?? null,
         ],
       )
       await ensureAvailabilityKeepsAppointmentsValid(
@@ -6288,20 +6367,36 @@ export class PostgresAuthRepository {
       this.#requireProfessionalScope(actor, appointment.professionalId)
       const inserted = await client.query(
         `INSERT INTO appointments
-          (organization_id, unit_id, service_id, professional_id, room_id,
+          (organization_id, unit_id, service_id, modality_id, professional_id, room_id,
            starts_at, ends_at, capacity, appointment_type)
-         SELECT $1, $2, service.id, $4, $5, $6,
-                $6::timestamptz + service.duration_minutes * interval '1 minute', $7, 'class'
-         FROM services service
-         WHERE service.organization_id = $1 AND service.id = $3 AND service.active
+         SELECT $1, $2,
+                CASE WHEN $8::uuid IS NULL THEN service.id ELSE NULL END,
+                $8,
+                $4, $5, $6,
+                $6::timestamptz + COALESCE($9::int, service.duration_minutes) * interval '1 minute',
+                $7, 'class'
+         FROM (SELECT 1) AS anchor
+         LEFT JOIN services service
+           ON service.organization_id = $1 AND service.id = $3 AND service.active
+         WHERE ($8::uuid IS NOT NULL AND EXISTS (
+                 SELECT 1 FROM modalities modality
+                 WHERE modality.organization_id = $1 AND modality.id = $8 AND modality.active
+               ))
+            OR service.id IS NOT NULL
          RETURNING id`,
         [
           organizationId, appointment.unitId, appointment.serviceId,
           appointment.professionalId, appointment.roomId, appointment.startsAt, appointment.capacity,
+          appointment.modalityId, appointment.durationMinutes,
         ],
       )
       if (!inserted.rowCount) {
-        throw new ServiceError(400, 'INVALID_APPOINTMENT_REFERENCE', 'O serviço não está disponível.')
+        throw new ServiceError(
+          400, 'INVALID_APPOINTMENT_REFERENCE',
+          appointment.modalityId
+            ? 'A modalidade da turma está inativa ou não existe.'
+            : 'O serviço não está disponível.',
+        )
       }
       const appointmentId = inserted.rows[0].id
       await replaceAppointmentEquipment(client, organizationId, [appointmentId], appointment.equipment)
@@ -6327,8 +6422,10 @@ export class PostgresAuthRepository {
       const result = await client.query(
         `SELECT grid.id, grid.name, grid.weekday, grid.local_start_time, grid.duration_minutes,
                 grid.capacity, grid.occurrence_count, grid.professional_id, grid.unit_id,
-                grid.service_id, grid.active, professional.display_name AS professional_name,
-                unit.name AS unit_name, service.name AS service_name,
+                grid.service_id, grid.modality_id, grid.purpose, grid.active,
+                professional.display_name AS professional_name,
+                unit.name AS unit_name, service.name AS service_name, modality.name AS modality_name,
+                COALESCE(modality.color, service.color) AS color,
                 COALESCE((
                   SELECT jsonb_agg(jsonb_build_object('id', allowed.id, 'name', allowed.name) ORDER BY allowed.name)
                   FROM schedule_grid_services link
@@ -6340,8 +6437,10 @@ export class PostgresAuthRepository {
          JOIN professionals professional
            ON professional.organization_id = grid.organization_id AND professional.id = grid.professional_id
          JOIN units unit ON unit.organization_id = grid.organization_id AND unit.id = grid.unit_id
-         JOIN services service
+         LEFT JOIN services service
            ON service.organization_id = grid.organization_id AND service.id = grid.service_id
+         LEFT JOIN modalities modality
+           ON modality.organization_id = grid.organization_id AND modality.id = grid.modality_id
          WHERE grid.organization_id = $1
          ORDER BY grid.active DESC, grid.name, grid.id`,
         [organizationId],
@@ -6359,7 +6458,11 @@ export class PostgresAuthRepository {
         unitId: row.unit_id,
         unitName: row.unit_name,
         serviceId: row.service_id,
-        serviceName: row.service_name,
+        serviceName: row.modality_name ?? row.service_name,
+        modalityId: row.modality_id,
+        modalityName: row.modality_name,
+        purpose: row.purpose ?? 'regular',
+        color: row.color ?? null,
         services: row.services,
         active: row.active,
       }))
@@ -6371,13 +6474,13 @@ export class PostgresAuthRepository {
       await setTenantContext(client, actorUserId, organizationId)
       const actor = await this.#requirePermission(client, actorUserId, organizationId, 'schedule.manage')
       this.#requireProfessionalScope(actor, grid.professionalId)
-      const services = await client.query(
-        `SELECT id FROM services
-         WHERE organization_id = $1 AND active AND id = ANY($2::uuid[])`,
-        [organizationId, grid.serviceIds],
+      const modality = await client.query(
+        `SELECT id FROM modalities
+         WHERE organization_id = $1 AND id = $2 AND active`,
+        [organizationId, grid.modalityId],
       )
-      if (services.rowCount !== grid.serviceIds.length) {
-        throw new ServiceError(400, 'INVALID_SCHEDULE_GRID', 'Um dos serviços da grade está inativo ou não existe.')
+      if (!modality.rowCount) {
+        throw new ServiceError(400, 'INVALID_SCHEDULE_GRID', 'A modalidade da grade está inativa ou não existe.')
       }
       const rule = await client.query(
         `INSERT INTO recurrence_rules
@@ -6393,44 +6496,35 @@ export class PostgresAuthRepository {
       const recurrenceRuleId = rule.rows[0].id
       const insertedGrid = await client.query(
         `INSERT INTO schedule_grids
-          (organization_id, name, unit_id, professional_id, service_id, weekday, local_start_time,
-           duration_minutes, capacity, timezone, starts_on, occurrence_count, recurrence_rule_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+          (organization_id, name, unit_id, professional_id, modality_id, weekday, local_start_time,
+           duration_minutes, capacity, timezone, starts_on, occurrence_count, recurrence_rule_id, purpose)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
          RETURNING id`,
         [
-          organizationId, grid.name, grid.unitId, grid.professionalId, grid.serviceIds[0],
+          organizationId, grid.name, grid.unitId, grid.professionalId, grid.modalityId,
           grid.weekday, grid.localStartTime, grid.durationMinutes, grid.capacity, grid.timezone,
-          grid.startsOn, grid.occurrenceCount, recurrenceRuleId,
+          grid.startsOn, grid.occurrenceCount, recurrenceRuleId, grid.purpose ?? 'regular',
         ],
       )
       const gridId = insertedGrid.rows[0].id
-      for (const serviceId of grid.serviceIds) {
-        await client.query(
-          `INSERT INTO schedule_grid_services (organization_id, grid_id, service_id)
-           VALUES ($1, $2, $3)`,
-          [organizationId, gridId, serviceId],
-        )
-      }
       for (const [occurrenceIndex, occurrence] of grid.occurrences.entries()) {
         const inserted = await client.query(
           `INSERT INTO appointments
-            (organization_id, unit_id, service_id, professional_id, recurrence_rule_id, occurrence_index,
+            (organization_id, unit_id, modality_id, professional_id, recurrence_rule_id, occurrence_index,
              starts_at, ends_at, capacity, appointment_type)
-           SELECT $1, $2, service.id, $4, $5, $6,
-                  make_timestamptz($7, $8, $9, $10, $11, 0, $12),
-                  make_timestamptz($7, $8, $9, $10, $11, 0, $12) + $13 * interval '1 minute',
-                  $14, 'class'
-           FROM services service
-           WHERE service.organization_id = $1 AND service.id = $3 AND service.active
+           VALUES ($1, $2, $3, $4, $5, $6,
+                   make_timestamptz($7, $8, $9, $10, $11, 0, $12),
+                   make_timestamptz($7, $8, $9, $10, $11, 0, $12) + $13 * interval '1 minute',
+                   $14, 'class')
            RETURNING id`,
           [
-            organizationId, grid.unitId, grid.serviceIds[0], grid.professionalId, recurrenceRuleId,
+            organizationId, grid.unitId, grid.modalityId, grid.professionalId, recurrenceRuleId,
             occurrenceIndex, occurrence.year, occurrence.month, occurrence.day, occurrence.hour,
             occurrence.minute, grid.timezone, grid.durationMinutes, grid.capacity,
           ],
         )
         if (!inserted.rowCount) {
-          throw new ServiceError(400, 'INVALID_APPOINTMENT_REFERENCE', 'O serviço da turma não está disponível.')
+          throw new ServiceError(400, 'INVALID_APPOINTMENT_REFERENCE', 'A modalidade da turma não está disponível.')
         }
         await this.#appendScheduleMutation(client, {
           organizationId, actor, appointmentId: inserted.rows[0].id,
@@ -6844,11 +6938,19 @@ export class PostgresAuthRepository {
 
   async #selectAvailability(client, organizationId, availabilityId) {
     const result = await client.query(
-      `SELECT rule.*, professional.display_name AS professional_name, unit.name AS unit_name
+      `SELECT rule.*, professional.display_name AS professional_name, unit.name AS unit_name,
+              modality.name AS modality_name, service.name AS service_name,
+              COALESCE(service.color, modality.color, service_modality.color) AS rule_color
        FROM availability_rules rule
        JOIN professionals professional
          ON professional.organization_id = rule.organization_id AND professional.id = rule.professional_id
        JOIN units unit ON unit.organization_id = rule.organization_id AND unit.id = rule.unit_id
+       LEFT JOIN modalities modality
+         ON modality.organization_id = rule.organization_id AND modality.id = rule.modality_id
+       LEFT JOIN services service
+         ON service.organization_id = rule.organization_id AND service.id = rule.service_id
+       LEFT JOIN modalities service_modality
+         ON service_modality.organization_id = service.organization_id AND service_modality.id = service.modality_id
        WHERE rule.organization_id = $1 AND rule.id = $2`,
       [organizationId, availabilityId],
     )
@@ -6857,7 +6959,7 @@ export class PostgresAuthRepository {
 
   async #scheduleReferences(client, organizationId, actor) {
     const ownOnly = actor.role_code === 'professional'
-    const [professionals, units, services, rooms, equipment, clients] = await Promise.all([
+    const [professionals, units, services, modalities, rooms, equipment, clients] = await Promise.all([
       client.query(
         `SELECT id, display_name FROM professionals
          WHERE organization_id = $1 AND active AND deleted_at IS NULL
@@ -6867,10 +6969,16 @@ export class PostgresAuthRepository {
       ),
       client.query('SELECT id, name, timezone FROM units WHERE organization_id = $1 AND active ORDER BY name, id', [organizationId]),
       client.query(
-        `SELECT service.id, service.name, service.duration_minutes
+        `SELECT service.id, service.name, service.duration_minutes, service.modality_id,
+                COALESCE(service.color, modality.color) AS color
          FROM services service JOIN modalities modality
            ON modality.organization_id = service.organization_id AND modality.id = service.modality_id
          WHERE service.organization_id = $1 AND service.active AND modality.active ORDER BY service.name, service.id`,
+        [organizationId],
+      ),
+      client.query(
+        `SELECT id, name, color FROM modalities
+         WHERE organization_id = $1 AND active ORDER BY name, id`,
         [organizationId],
       ),
       client.query(
@@ -6893,9 +7001,15 @@ export class PostgresAuthRepository {
       units: units.rows,
       services: services.rows.map((row) => ({
         id: row.id, name: row.name, durationMinutes: row.duration_minutes,
+        modalityId: row.modality_id, color: row.color ?? null,
       })),
-      rooms: rooms.rows,
-      equipment: equipment.rows,
+      modalities: modalities.rows.map((row) => ({ id: row.id, name: row.name, color: row.color ?? null })),
+      rooms: rooms.rows.map((row) => ({
+        id: row.id, name: row.name, unitId: row.unit_id, capacity: row.capacity,
+      })),
+      equipment: equipment.rows.map((row) => ({
+        id: row.id, name: row.name, unitId: row.unit_id, quantity: row.quantity,
+      })),
       clients: clients.rows.map((row) => ({
         id: row.id, fullName: row.full_name, clientType: row.client_type,
       })),

@@ -751,6 +751,7 @@ describe('AuthService', () => {
         organizations: [{ id: 'org-a', permissions: ['schedule.read', 'schedule.manage'] }],
       })),
       createAppointment: vi.fn(async () => { throw conflict }),
+      createClassAppointment: vi.fn(async () => ({ id: 'class-a' })),
     })
     const service = authService(repo)
     await expect(service.createAppointment('session-token', 'org-a', {
@@ -760,6 +761,40 @@ describe('AuthService', () => {
       clientId: 'aaaaaaaa-5000-4000-8000-000000000001',
       startsAt: '2026-09-08T12:00:00-03:00',
     })).rejects.toMatchObject({ status: 409, code: 'OUTSIDE_AVAILABILITY' })
+
+    const breakConflict = Object.assign(
+      new Error('appointment availability break|Intervalo de almoço|12:00|13:00'),
+      { code: '23P01' },
+    )
+    repo.createAppointment.mockRejectedValueOnce(breakConflict)
+    await expect(service.createAppointment('session-token', 'org-a', {
+      professionalId: 'aaaaaaaa-4000-4000-8000-000000000001',
+      unitId: 'aaaaaaaa-1000-4000-8000-000000000001',
+      serviceId: 'aaaaaaaa-6100-4000-8000-000000000001',
+      clientId: 'aaaaaaaa-5000-4000-8000-000000000001',
+      startsAt: '2026-09-08T12:00:00-03:00',
+    })).rejects.toMatchObject({
+      status: 409,
+      code: 'AVAILABILITY_BREAK',
+      message: expect.stringContaining('Intervalo de almoço'),
+    })
+
+    const roomCapacity = Object.assign(new Error('appointment exceeds room capacity'), { code: '23514' })
+    repo.createClassAppointment.mockRejectedValueOnce(roomCapacity)
+    await expect(service.createClassAppointment('session-token', 'org-a', {
+      professionalId: 'aaaaaaaa-4000-4000-8000-000000000001',
+      unitId: 'aaaaaaaa-1000-4000-8000-000000000001',
+      modalityId: 'aaaaaaaa-6000-4000-8000-000000000001',
+      durationMinutes: 50,
+      roomId: 'aaaaaaaa-6200-4000-8000-000000000001',
+      startsAt: '2026-09-08T15:00:00-03:00',
+      capacity: 5,
+      clientIds: [],
+    })).rejects.toMatchObject({
+      status: 409,
+      code: 'ROOM_CAPACITY_EXCEEDED',
+      message: expect.stringContaining('sala'),
+    })
   })
 
   it('normaliza turmas e preserva o horário local da recorrência após mudança de fuso', async () => {
@@ -783,7 +818,25 @@ describe('AuthService', () => {
       clientIds: ['aaaaaaaa-5000-4000-8000-000000000001'],
     })
     expect(repo.createClassAppointment).toHaveBeenCalledWith(expect.objectContaining({
-      appointment: expect.objectContaining({ capacity: 3, clientIds: expect.any(Array) }),
+      appointment: expect.objectContaining({ capacity: 3, clientIds: expect.any(Array), modalityId: null }),
+    }))
+
+    await service.createClassAppointment('session-token', 'org-a', {
+      ...common,
+      modalityId: 'aaaaaaaa-6000-4000-8000-000000000001',
+      durationMinutes: 50,
+      roomId: null,
+      startsAt: '2026-10-20T17:30:00-03:00',
+      capacity: 4,
+      clientIds: [],
+    })
+    expect(repo.createClassAppointment).toHaveBeenLastCalledWith(expect.objectContaining({
+      appointment: expect.objectContaining({
+        modalityId: 'aaaaaaaa-6000-4000-8000-000000000001',
+        durationMinutes: 50,
+        serviceId: null,
+        capacity: 4,
+      }),
     }))
 
     await service.createAppointmentSeries('session-token', 'org-a', {

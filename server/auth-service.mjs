@@ -607,6 +607,11 @@ function normalizeResourceInput(kind, input) {
     throw new ServiceError(400, 'INVALID_RESOURCE', 'A situação do recurso é inválida.')
   }
   const normalized = { name, active }
+  if (kind === 'modalities') {
+    const modality = { ...normalized }
+    if (input.color !== undefined) modality.color = optionalHexColor(input.color)
+    return modality
+  }
   if (kind === 'services') {
     if (!uuidPattern.test(input.modalityId ?? '')) {
       throw new ServiceError(400, 'INVALID_RESOURCE_REFERENCE', 'Escolha uma modalidade válida.')
@@ -616,6 +621,7 @@ function normalizeResourceInput(kind, input) {
       throw new ServiceError(400, 'INVALID_RESOURCE', 'Duração do serviço inválida.')
     }
     const service = { ...normalized, modalityId: input.modalityId, durationMinutes }
+    if (input.color !== undefined) service.color = optionalHexColor(input.color)
     const category = optionalResourceLabel(input.category, 'Informe uma categoria entre 2 e 80 caracteres.')
     const costCenter = optionalResourceLabel(input.costCenter, 'Informe um centro de custo entre 2 e 80 caracteres.')
     if (category) service.category = category
@@ -650,6 +656,15 @@ function optionalResourceLabel(value, message) {
     throw new ServiceError(400, 'INVALID_RESOURCE', message)
   }
   return text
+}
+
+function optionalHexColor(value) {
+  if (value === undefined || value === null || value === '') return null
+  const text = typeof value === 'string' ? value.trim() : ''
+  if (!/^#[0-9a-fA-F]{6}$/u.test(text)) {
+    throw new ServiceError(400, 'INVALID_RESOURCE', 'Informe uma cor hexadecimal válida (ex.: #2563EB).')
+  }
+  return text.toUpperCase()
 }
 
 function requireUuid(value, code, message) {
@@ -703,6 +718,22 @@ function normalizeAvailabilityInput(input) {
     && (!Number.isInteger(clientLimit) || clientLimit < 1 || clientLimit > 10000)) {
     throw new ServiceError(400, 'INVALID_AVAILABILITY', 'Informe um limite de clientes entre 1 e 10000.')
   }
+  const attendanceModes = new Set(['individual', 'collective', 'any'])
+  const rawAttendanceMode = input.attendanceMode === undefined || input.attendanceMode === null || input.attendanceMode === ''
+    ? null : String(input.attendanceMode)
+  if (rawAttendanceMode && !attendanceModes.has(rawAttendanceMode)) {
+    throw new ServiceError(400, 'INVALID_AVAILABILITY', 'Informe um formato de atendimento válido.')
+  }
+  const attendanceMode = input.kind === 'working_hours' ? rawAttendanceMode : null
+  if (attendanceMode === 'individual' && clientLimit !== 1) {
+    throw new ServiceError(400, 'INVALID_AVAILABILITY', 'Atendimentos individuais devem ter limite de 1 cliente.')
+  }
+  const modalityId = input.kind === 'working_hours' && input.modalityId
+    ? requireUuid(input.modalityId, 'INVALID_AVAILABILITY_REFERENCE', 'Escolha uma modalidade válida.')
+    : null
+  const serviceId = input.kind === 'working_hours' && input.serviceId
+    ? requireUuid(input.serviceId, 'INVALID_AVAILABILITY_REFERENCE', 'Escolha um serviço válido.')
+    : null
 
   if (input.kind === 'working_hours' || input.kind === 'break') {
     const weekday = Number(input.weekday)
@@ -714,6 +745,7 @@ function normalizeAvailabilityInput(input) {
     }
     return {
       kind: input.kind, professionalId, unitId, timezone, label, active, clientLimit,
+      modalityId, serviceId, attendanceMode,
       weekday, localStartTime, localEndTime, startsAt: null, endsAt: null,
     }
   }
@@ -729,11 +761,12 @@ function normalizeAvailabilityInput(input) {
   }
   return {
     kind: input.kind, professionalId, unitId, timezone, label, active, clientLimit,
+    modalityId: null, serviceId: null, attendanceMode: null,
     weekday: null, localStartTime: null, localEndTime: null, startsAt, endsAt,
   }
 }
 
-function normalizeAppointmentBase(input) {
+function normalizeAppointmentBase(input, { serviceRequired = true } = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new ServiceError(400, 'INVALID_APPOINTMENT', 'Informe os dados válidos do agendamento.')
   }
@@ -759,7 +792,11 @@ function normalizeAppointmentBase(input) {
       input.professionalId, 'INVALID_APPOINTMENT_REFERENCE', 'Escolha um profissional válido.',
     ),
     unitId: requireUuid(input.unitId, 'INVALID_APPOINTMENT_REFERENCE', 'Escolha uma unidade válida.'),
-    serviceId: requireUuid(input.serviceId, 'INVALID_APPOINTMENT_REFERENCE', 'Escolha um serviço válido.'),
+    serviceId: serviceRequired
+      ? requireUuid(input.serviceId, 'INVALID_APPOINTMENT_REFERENCE', 'Escolha um serviço válido.')
+      : (input.serviceId
+        ? requireUuid(input.serviceId, 'INVALID_APPOINTMENT_REFERENCE', 'Escolha um serviço válido.')
+        : null),
     roomId: input.roomId === undefined || input.roomId === null || input.roomId === '' ? null
       : requireUuid(input.roomId, 'INVALID_APPOINTMENT_REFERENCE', 'Escolha uma sala válida.'),
     startsAt: parseZonedInstant(
@@ -789,7 +826,23 @@ function normalizeAppointmentInput(input) {
 }
 
 function normalizeClassAppointmentInput(input) {
-  const base = normalizeAppointmentBase(input)
+  const modalityId = input?.modalityId
+    ? requireUuid(input.modalityId, 'INVALID_APPOINTMENT_REFERENCE', 'Escolha uma modalidade válida.')
+    : null
+  if (!modalityId && !input?.serviceId) {
+    throw new ServiceError(400, 'INVALID_APPOINTMENT_REFERENCE', 'Escolha a modalidade da turma.')
+  }
+  const base = normalizeAppointmentBase(input, { serviceRequired: !modalityId })
+  let durationMinutes = null
+  if (modalityId) {
+    durationMinutes = Number(input.durationMinutes)
+    if (!Number.isInteger(durationMinutes) || durationMinutes < 5 || durationMinutes > 1440) {
+      throw new ServiceError(
+        400, 'INVALID_CLASS_DURATION', 'Informe a duração da turma entre 5 e 1440 minutos.',
+      )
+    }
+    base.serviceId = null
+  }
   const capacity = Number(input.capacity)
   if (!Number.isInteger(capacity) || capacity < 2 || capacity > 10000) {
     throw new ServiceError(400, 'INVALID_CLASS_CAPACITY', 'Informe uma capacidade válida para a turma.')
@@ -804,7 +857,7 @@ function normalizeClassAppointmentInput(input) {
   if (uniqueClientIds.length !== clientIds.length) {
     throw new ServiceError(400, 'INVALID_CLASS_PARTICIPANTS', 'Não repita clientes na mesma turma.')
   }
-  return { ...base, capacity, clientIds: uniqueClientIds }
+  return { ...base, modalityId, durationMinutes, capacity, clientIds: uniqueClientIds }
 }
 
 function zonedParts(instant, timezone) {
@@ -899,12 +952,9 @@ function normalizeScheduleGridInput(input) {
     input.professionalId, 'INVALID_SCHEDULE_GRID', 'Escolha o profissional da turma.',
   )
   const unitId = requireUuid(input.unitId, 'INVALID_SCHEDULE_GRID', 'Escolha a unidade da grade.')
-  if (!Array.isArray(input.serviceIds) || input.serviceIds.length < 1 || input.serviceIds.length > 30) {
-    throw new ServiceError(400, 'INVALID_SCHEDULE_GRID', 'Escolha os serviços que podem ser agendados nesta grade.')
-  }
-  const serviceIds = [...new Set(input.serviceIds.map((serviceId) => requireUuid(
-    serviceId, 'INVALID_SCHEDULE_GRID', 'Escolha serviços válidos para a grade.',
-  )))]
+  const modalityId = requireUuid(
+    input.modalityId, 'INVALID_SCHEDULE_GRID', 'Escolha a modalidade da turma.',
+  )
   const weekday = Number(input.weekday)
   const localStartTime = normalizeTime(input.localStartTime)
   const durationMinutes = Number(input.durationMinutes)
@@ -943,9 +993,13 @@ function normalizeScheduleGridInput(input) {
   const occurrences = Array.from({ length: occurrenceCount }, (_, index) => (
     calendarParts(addUtcDays(first, index * 7), hour, minute)
   ))
+  const purpose = input.purpose ? String(input.purpose) : 'regular'
+  if (!['regular', 'replacement', 'both'].includes(purpose)) {
+    throw new ServiceError(400, 'INVALID_SCHEDULE_GRID', 'Informe uma finalidade válida para a grade.')
+  }
   return {
-    name, professionalId, unitId, serviceIds, weekday, localStartTime,
-    durationMinutes, capacity, occurrenceCount, timezone, startsOn, occurrences,
+    name, professionalId, unitId, modalityId, weekday, localStartTime,
+    durationMinutes, capacity, occurrenceCount, timezone, startsOn, occurrences, purpose,
     recurrenceExpression: `FREQ=WEEKLY;INTERVAL=1;COUNT=${occurrenceCount}`,
     seriesEnd: localDate(occurrences.at(-1)),
   }
@@ -3052,13 +3106,49 @@ export class AuthService {
       return new ServiceError(409, 'ATTENDANCE_TOO_EARLY', 'Presença ou falta só pode ser registrada após o início do atendimento.')
     }
     if (error?.code === '23514' && String(error.message).includes('professional client capacity')) {
-      return new ServiceError(409, 'PROFESSIONAL_CLIENT_LIMIT', 'A turma excede o limite de clientes do expediente deste profissional.')
+      return new ServiceError(
+        409, 'PROFESSIONAL_CLIENT_LIMIT',
+        'A capacidade da turma é maior que o limite de clientes do expediente deste profissional nesta unidade. Aumente esse limite em Disponibilidade ou reduza a capacidade. Os aparelhos reservados servem só para controlar o estoque do horário.',
+      )
     }
     if (error?.code === '23514' && String(error.message).includes('availability client limit')) {
       return new ServiceError(409, 'AVAILABILITY_CONFLICT', 'O limite de clientes do expediente não pode ficar abaixo das turmas já agendadas.')
     }
+    if (error?.code === '23514' && String(error.message).includes('appointment service not allowed in availability')) {
+      return new ServiceError(
+        409, 'AVAILABILITY_SERVICE_MISMATCH',
+        'Este horário do expediente está reservado para outro serviço, modalidade ou formato de atendimento.',
+      )
+    }
+    if (error?.code === '23514' && String(error.message).includes('exceeds room capacity')) {
+      return new ServiceError(
+        409, 'ROOM_CAPACITY_EXCEEDED',
+        'A capacidade da turma é maior que a da sala escolhida. Reduza a capacidade ou escolha uma sala maior. Os aparelhos reservados servem só para controlar o estoque do horário.',
+      )
+    }
+    if (error?.code === '23514' && String(error.message).includes('inactive professional')) {
+      return new ServiceError(400, 'INACTIVE_PROFESSIONAL', 'O profissional está inativo. Ative o cadastro ou escolha outro profissional.')
+    }
+    if (error?.code === '23514' && String(error.message).includes('inactive unit')) {
+      return new ServiceError(400, 'INACTIVE_UNIT', 'A unidade está inativa. Escolha uma unidade ativa.')
+    }
+    if (error?.code === '23514' && String(error.message).includes('inactive service')) {
+      return new ServiceError(400, 'INACTIVE_SERVICE', 'O serviço está inativo ou a modalidade dele está inativa.')
+    }
+    if (error?.code === '23514' && String(error.message).includes('inactive modality')) {
+      return new ServiceError(400, 'INACTIVE_MODALITY', 'A modalidade está inativa. Ative a modalidade ou escolha outra.')
+    }
+    if (error?.code === '23514' && String(error.message).includes('missing class modality')) {
+      return new ServiceError(400, 'INVALID_APPOINTMENT_REFERENCE', 'Escolha a modalidade da turma.')
+    }
+    if (error?.code === '23514' && String(error.message).includes('room outside selected unit')) {
+      return new ServiceError(
+        400, 'ROOM_UNIT_MISMATCH',
+        'A sala escolhida não pertence à unidade selecionada. Escolha uma sala dessa unidade.',
+      )
+    }
     if (error?.code === '23514' && String(error.message).includes('capacity')) {
-      return new ServiceError(409, 'CAPACITY_EXCEEDED', 'A turma atingiu a capacidade disponível.')
+      return new ServiceError(409, 'CAPACITY_EXCEEDED', 'A turma atingiu a capacidade de alunos. Libere uma vaga ou escolha outra turma.')
     }
     if (error?.code === '23514' && String(error.message).includes('fixed client')) {
       return new ServiceError(409, 'FIXED_CLIENT_REQUIRED', 'Recorrências são reservadas a clientes fixos ativos.')
@@ -3071,19 +3161,50 @@ export class AuthService {
     }
     if (error?.code === '23P01') {
       const message = String(error.message)
+      const detail = /^appointment availability ([a-z_]+)\|([^|]*)\|([^|]*)\|([^|]*)$/.exec(message)
+      if (detail) {
+        const [, kind, label, start, end] = detail
+        const named = label ? ` "${label}"` : ''
+        const when = start && end ? ` (${start}–${end})` : ''
+        if (kind === 'break') {
+          return new ServiceError(
+            409, 'AVAILABILITY_BREAK',
+            `O horário coincide com o intervalo${named}${when}. Escolha um horário fora desse intervalo ou ajuste o intervalo em Disponibilidade.`,
+          )
+        }
+        if (kind === 'unavailable') {
+          return new ServiceError(
+            409, 'AVAILABILITY_UNAVAILABLE',
+            `O profissional está indisponível neste horário${named}${when}. Escolha outro horário ou inative essa indisponibilidade em Disponibilidade.`,
+          )
+        }
+        if (kind === 'vacation') {
+          return new ServiceError(
+            409, 'AVAILABILITY_VACATION',
+            `O profissional está de férias neste período${named}${when}. Escolha outro horário ou ajuste as férias em Disponibilidade.`,
+          )
+        }
+        return new ServiceError(
+          409, 'OUTSIDE_AVAILABILITY',
+          'Este horário não cabe no expediente do profissional nesta unidade. O início e o término precisam estar cobertos pelo expediente; períodos seguidos no mesmo dia valem juntos. Ajuste o horário ou cadastre o expediente em Disponibilidade.',
+        )
+      }
       const availability = message.includes('availability')
       const room = message.includes('room appointment')
       const professional = message.includes('professional appointment')
+      const client = message.includes('client appointment')
       return new ServiceError(
         409,
         availability ? 'OUTSIDE_AVAILABILITY'
           : room ? 'ROOM_CONFLICT'
-            : professional ? 'PROFESSIONAL_CONFLICT' : 'SCHEDULE_CONFLICT',
+            : professional ? 'PROFESSIONAL_CONFLICT'
+              : client ? 'CLIENT_CONFLICT' : 'SCHEDULE_CONFLICT',
         availability
-          ? 'O horário está fora do expediente ou coincide com um bloqueio.'
-          : room ? 'A sala já está associada a outro agendamento nesse horário.'
-            : professional ? 'O profissional já possui outro agendamento nesse horário.'
-              : 'O horário conflita com outro agendamento.',
+          ? 'Este horário não cabe no expediente do profissional nesta unidade. O início e o término precisam estar cobertos pelo expediente; períodos seguidos no mesmo dia valem juntos. Ajuste o horário ou cadastre o expediente em Disponibilidade.'
+          : room ? 'A sala já está associada a outro agendamento nesse horário. Escolha outra sala ou outro horário.'
+            : professional ? 'O profissional já possui outro agendamento nesse horário. Escolha outro horário ou outro profissional.'
+              : client ? 'Um dos alunos já possui outro agendamento nesse horário. Retire esse aluno ou escolha outro horário.'
+                : 'O horário conflita com outro agendamento.',
       )
     }
     return error

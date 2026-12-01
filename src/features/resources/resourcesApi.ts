@@ -18,7 +18,9 @@ export interface BaseResource {
   updatedAt: string
 }
 
-export interface ModalityResource extends BaseResource {}
+export interface ModalityResource extends BaseResource {
+  color?: string | null
+}
 
 export interface ServiceResource extends BaseResource {
   durationMinutes: number
@@ -27,6 +29,7 @@ export interface ServiceResource extends BaseResource {
   category?: string | null
   costCenter?: string | null
   priceCents?: number | null
+  color?: string | null
 }
 
 export interface RoomResource extends BaseResource {
@@ -54,6 +57,7 @@ export type ResourceInput = {
   active: boolean
   capacity?: number
   category?: string | null
+  color?: string | null
   costCenter?: string | null
   durationMinutes?: number
   modalityId?: string

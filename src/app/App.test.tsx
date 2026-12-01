@@ -162,6 +162,9 @@ describe('App', () => {
     expect(classButton).toHaveAttribute('aria-pressed', 'true')
     expect(individual).toHaveAttribute('aria-pressed', 'false')
     expect(screen.getByRole('heading', { name: 'Nova turma' })).toBeInTheDocument()
+    expect(screen.getByLabelText(/Modalidade/)).toBeInTheDocument()
+    expect(screen.queryByLabelText('Serviço')).not.toBeInTheDocument()
+    expect(screen.getByText(/não muda a capacidade de alunos/i)).toBeInTheDocument()
 
     fireEvent.click(availabilityButton)
     expect(availabilityButton).toHaveAttribute('aria-pressed', 'true')
@@ -170,17 +173,24 @@ describe('App', () => {
 
     fireEvent.change(screen.getByLabelText('Profissional'), { target: { value: 'pro-1' } })
     fireEvent.change(screen.getByLabelText('Unidade'), { target: { value: 'unit-1' } })
-    fireEvent.change(screen.getByLabelText('Dia'), { target: { value: '3' } })
+    fireEvent.click(screen.getByLabelText('segunda'))
+    fireEvent.click(screen.getByLabelText('quarta'))
+    fireEvent.click(screen.getByLabelText('sexta'))
     fireEvent.change(screen.getByLabelText('Início'), { target: { value: '09:30' } })
     fireEvent.change(screen.getByLabelText('Fim'), { target: { value: '12:00' } })
     fireEvent.click(screen.getByRole('button', { name: 'Salvar disponibilidade' }))
 
     await waitFor(() => expect(screen.getByText('Disponibilidade cadastrada com sucesso.')).toBeInTheDocument())
-    const createRequest = requests.find(({ url, method }) => url.includes('/availability-rules') && method === 'POST')
-    expect(JSON.parse(createRequest?.body ?? '{}')).toEqual({
+    const createRequests = requests.filter(({ url, method }) => url.includes('/availability-rules') && method === 'POST')
+    expect(createRequests).toHaveLength(2)
+    expect(JSON.parse(createRequests[0]?.body ?? '{}')).toEqual({
       active: true, kind: 'working_hours', label: null, professionalId: 'pro-1', unitId: 'unit-1',
       timezone: 'America/Sao_Paulo', weekday: 3, localStartTime: '09:30', localEndTime: '12:00',
       startsAt: null, endsAt: null, clientLimit: 1,
+      modalityId: null, serviceId: null, attendanceMode: null,
+    })
+    expect(JSON.parse(createRequests[1]?.body ?? '{}')).toMatchObject({
+      weekday: 5, localStartTime: '09:30', localEndTime: '12:00',
     })
 
     fireEvent.click(screen.getByRole('button', { name: 'Inativar' }))

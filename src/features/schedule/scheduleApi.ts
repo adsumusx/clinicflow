@@ -1,6 +1,8 @@
 import { apiRequest } from '@/features/auth'
 
 export type AvailabilityKind = 'working_hours' | 'break' | 'unavailable' | 'vacation'
+export type AttendanceMode = 'individual' | 'collective' | 'any'
+export type ScheduleGridPurpose = 'regular' | 'replacement' | 'both'
 
 export interface ScheduleOption {
   id: string
@@ -8,9 +10,12 @@ export interface ScheduleOption {
   displayName?: string
   fullName?: string
   unitId?: string
+  modalityId?: string
+  color?: string | null
   timezone?: string
   durationMinutes?: number
   quantity?: number
+  capacity?: number
   clientType?: 'fixed' | 'rotating'
 }
 
@@ -21,6 +26,12 @@ export interface AvailabilityRule {
   kind: AvailabilityKind
   label: string | null
   clientLimit: number | null
+  modalityId?: string | null
+  modalityName?: string | null
+  serviceId?: string | null
+  serviceName?: string | null
+  attendanceMode?: AttendanceMode | null
+  color?: string | null
   localEndTime: string | null
   localStartTime: string | null
   professionalId: string
@@ -70,7 +81,9 @@ export interface AppointmentRecord {
   }>
   professional: { id: string; displayName: string }
   room: { id: string; name: string } | null
-  service: { id: string; name: string; durationMinutes: number }
+  service: { id: string | null; name: string; durationMinutes: number; color?: string | null }
+  modalityId?: string | null
+  grid?: { id: string; name: string; purpose: ScheduleGridPurpose } | null
   startsAt: string
   status: 'scheduled' | 'completed' | 'cancelled'
   unit: { id: string; name: string; timezone: string }
@@ -90,6 +103,7 @@ export interface SchedulePayload {
   clients: ScheduleOption[]
   equipment: ScheduleOption[]
   professionals: ScheduleOption[]
+  modalities?: ScheduleOption[]
   rooms: ScheduleOption[]
   services: ScheduleOption[]
   units: ScheduleOption[]
@@ -109,7 +123,10 @@ export interface AppointmentInput {
   equipment: Array<{ equipmentId: string; quantity: number }>
 }
 
-export interface ClassAppointmentInput extends Omit<AppointmentInput, 'clientId'> {
+export interface ClassAppointmentInput extends Omit<AppointmentInput, 'clientId' | 'serviceId'> {
+  serviceId?: string | null
+  modalityId?: string | null
+  durationMinutes?: number | null
   capacity: number
   clientIds: string[]
 }
@@ -120,7 +137,7 @@ export interface AppointmentSeriesInput extends AppointmentInput {
 
 export type AvailabilityInput = Omit<
   AvailabilityRule,
-  'id' | 'professionalName' | 'unitName'
+  'id' | 'professionalName' | 'unitName' | 'modalityName' | 'serviceName' | 'color'
 >
 
 const base = (organizationId: string) => `/api/organizations/${organizationId}`
@@ -231,8 +248,12 @@ export interface ScheduleGridRecord {
   professionalName: string
   unitId: string
   unitName: string
-  serviceId: string
+  serviceId: string | null
   serviceName: string
+  modalityId?: string | null
+  modalityName?: string | null
+  purpose?: ScheduleGridPurpose
+  color?: string | null
   services: Array<{ id: string; name: string }>
   active: boolean
 }
@@ -241,7 +262,7 @@ export interface ScheduleGridInput {
   name: string
   professionalId: string
   unitId: string
-  serviceIds: string[]
+  modalityId: string
   weekday: number
   localStartTime: string
   durationMinutes: number
@@ -249,6 +270,7 @@ export interface ScheduleGridInput {
   occurrenceCount: number
   startsOn: string
   timezone: string
+  purpose?: ScheduleGridPurpose
 }
 
 export function listScheduleGrids(organizationId: string) {

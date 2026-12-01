@@ -1121,6 +1121,59 @@ describe('PostgreSQL schema', () => {
     )).rejects.toThrow(/client limit/i)
   })
 
+  it('cria turma pela modalidade e distingue expediente, intervalo, sala e aparelhos', async () => {
+    const organizationId = organizationA
+    const professionalId = 'aaaaaaaa-4000-4000-8000-000000000001'
+    const unitId = 'aaaaaaaa-1000-4000-8000-000000000001'
+    const modalityId = 'aaaaaaaa-6000-4000-8000-000000000001'
+    const roomId = 'aaaaaaaa-6200-4000-8000-000000000001'
+    const equipmentId = 'aaaaaaaa-6250-4000-8000-000000000001'
+    await db.query(
+      `INSERT INTO availability_rules
+        (id, organization_id, professional_id, unit_id, rule_type, kind, weekday,
+         local_start_time, local_end_time, timezone, label, client_limit)
+       VALUES
+        ('aaaaaaaa-6260-4000-8000-000000000061', $1, $2, $3, 'available', 'working_hours', 6,
+         '13:00', '18:00', 'America/Sao_Paulo', 'Sábado tarde', 8),
+        ('aaaaaaaa-6260-4000-8000-000000000062', $1, $2, $3, 'available', 'working_hours', 6,
+         '18:00', '22:00', 'America/Sao_Paulo', 'Sábado noite', 8)`,
+      [organizationId, professionalId, unitId],
+    )
+
+    const created = await repository.createClassAppointment({
+      actorUserId: ownerA, organizationId,
+      appointment: {
+        professionalId, unitId, serviceId: null, modalityId, durationMinutes: 50,
+        roomId: null, startsAt: new Date('2026-10-10T17:30:00-03:00'), capacity: 2,
+        clientIds: [], equipment: [{ equipmentId, quantity: 4 }],
+      },
+    })
+    expect(created).toMatchObject({
+      appointmentType: 'class', capacity: 2, occupancy: 0,
+      service: { name: 'Modalidade Sintética' },
+      equipment: [{ id: equipmentId, quantity: 4 }],
+    })
+    expect(new Date(created.endsAt).getTime()).toBe(new Date('2026-10-10T18:20:00-03:00').getTime())
+
+    await expect(repository.createClassAppointment({
+      actorUserId: ownerA, organizationId,
+      appointment: {
+        professionalId, unitId, serviceId: null, modalityId, durationMinutes: 50,
+        roomId, startsAt: new Date('2026-10-10T15:00:00-03:00'), capacity: 5,
+        clientIds: [], equipment: [],
+      },
+    })).rejects.toThrow(/room capacity/i)
+
+    await expect(repository.createClassAppointment({
+      actorUserId: ownerA, organizationId,
+      appointment: {
+        professionalId, unitId, serviceId: null, modalityId, durationMinutes: 40,
+        roomId: null, startsAt: new Date('2026-10-13T12:10:00-03:00'), capacity: 2,
+        clientIds: [], equipment: [],
+      },
+    })).rejects.toThrow(/appointment availability break/i)
+  })
+
   it('preserva a ordem da fila e oferece uma vaga por vez, avançando após expiração', async () => {
     const organizationId = organizationA
     const secondParticipant = 'aaaaaaaa-5000-4000-8000-000000000020'
@@ -1512,7 +1565,7 @@ describe('PostgreSQL schema', () => {
         professionalId: 'aaaaaaaa-4000-4000-8000-000000000001',
         unitId: 'aaaaaaaa-1000-4000-8000-000000000001',
         serviceId: 'aaaaaaaa-6100-4000-8000-000000000001', roomId: null,
-        startsAt: new Date('2026-11-16T10:00:00-03:00'), capacity: 2,
+        startsAt: new Date('2026-11-30T10:00:00-03:00'), capacity: 2,
         clientIds: [], equipment: [],
       },
     })
@@ -1550,7 +1603,7 @@ describe('PostgreSQL schema', () => {
         professionalId: 'aaaaaaaa-4000-4000-8000-000000000001',
         unitId: 'aaaaaaaa-1000-4000-8000-000000000001',
         serviceId: 'aaaaaaaa-6100-4000-8000-000000000001', roomId: null,
-        startsAt: new Date('2026-11-23T10:00:00-03:00'), capacity: 2,
+        startsAt: new Date('2026-12-14T11:00:00-03:00'), capacity: 2,
         clientIds: [], equipment: [],
       },
     })

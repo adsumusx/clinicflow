@@ -5,6 +5,7 @@ import {
   listResources,
   updateResource,
   type EquipmentResource,
+  type ModalityResource,
   type ResourceCatalog,
   type ResourceInput,
   type ResourceKind,
@@ -15,6 +16,15 @@ import {
 } from '@/features/resources'
 import { Button, Card, EmptyState, ErrorState, Icon, LoadingState, StatusBadge } from '@/shared/ui'
 import './ResourcesPage.css'
+
+const colorPresets = [
+  { label: 'Azul', hex: '#2563EB' },
+  { label: 'Verde', hex: '#16A34A' },
+  { label: 'Roxo', hex: '#7C3AED' },
+  { label: 'Turquesa', hex: '#0D9488' },
+  { label: 'Âmbar', hex: '#D97706' },
+  { label: 'Rosa', hex: '#DB2777' },
+]
 
 const emptyCatalog: ResourceCatalog = { modalities: [], services: [], rooms: [], equipment: [], units: [] }
 const kindLabels: Record<ResourceKind, { label: string; singular: string }> = {
@@ -30,6 +40,11 @@ type ResourceScreen = { type: 'list' } | { type: 'composer'; resource: ResourceR
 function inputFromForm(kind: ResourceKind, form: HTMLFormElement): ResourceInput {
   const data = new FormData(form)
   const common = { name: String(data.get('name') ?? ''), active: data.get('active') === 'on' }
+  const rawColor = String(data.get('color') ?? '').trim()
+  const color = rawColor || null
+  if (kind === 'modalities') {
+    return { ...common, color }
+  }
   if (kind === 'services') {
     const price = String(data.get('price') ?? '').trim()
     const category = String(data.get('category') ?? '').trim()
@@ -41,6 +56,7 @@ function inputFromForm(kind: ResourceKind, form: HTMLFormElement): ResourceInput
       category: category || null,
       costCenter: costCenter || null,
       priceCents: price === '' ? null : Math.round(Number(price) * 100),
+      color,
     }
   }
   if (kind === 'rooms') return {
@@ -54,6 +70,10 @@ function inputFromForm(kind: ResourceKind, form: HTMLFormElement): ResourceInput
 
 function inputFromResource(kind: ResourceKind, resource: ResourceRecord, active: boolean): ResourceInput {
   const common = { name: resource.name, active }
+  if (kind === 'modalities') {
+    const modality = resource as ModalityResource
+    return modality.color ? { ...common, color: modality.color } : common
+  }
   if (kind === 'services') {
     const service = resource as ServiceResource
     return {
@@ -63,6 +83,7 @@ function inputFromResource(kind: ResourceKind, resource: ResourceRecord, active:
       category: service.category ?? null,
       costCenter: service.costCenter ?? null,
       priceCents: service.priceCents ?? null,
+      ...(service.color ? { color: service.color } : {}),
     }
   }
   if (kind === 'rooms') {
@@ -103,6 +124,7 @@ export function ResourcesPage() {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
+  const [selectedColor, setSelectedColor] = useState('')
   const organization = session?.organizations.find(({ id }) => id === session.organizationId)
   const canRead = organization?.permissions.includes('resources.read') ?? false
   const canManage = organization?.permissions.includes('resources.manage') ?? false
@@ -132,6 +154,8 @@ export function ResourcesPage() {
 
   function openComposer(resource: ResourceRecord | null = null) {
     setError(null)
+    const existingColor = resource && ('color' in resource) ? (resource.color ?? '') : ''
+    setSelectedColor(existingColor)
     setScreen({ type: 'composer', resource })
   }
 
@@ -234,6 +258,38 @@ export function ResourcesPage() {
             {(kind === 'rooms' || kind === 'equipment') && <label>Unidade<select name="unitId" required defaultValue={(kind === 'rooms' ? roomEditing?.unitId : equipmentEditing?.unitId) ?? ''}><option value="" disabled>Selecione</option>{catalog.units.map((unit) => <option key={unit.id} value={unit.id}>{unit.name}{unit.active ? '' : ' (inativa)'}</option>)}</select></label>}
             {kind === 'rooms' && <label>Capacidade<input name="capacity" type="number" required min={1} max={10000} defaultValue={roomEditing?.capacity ?? 1} /></label>}
             {kind === 'equipment' && <label>Quantidade disponível<input name="quantity" type="number" required min={1} max={10000} defaultValue={equipmentEditing?.quantity ?? 1} /></label>}
+            {(kind === 'modalities' || kind === 'services') && (
+              <div className="resource-color-field">
+                <label>Cor na agenda
+                  <div className="resource-color-field__controls">
+                    <input name="color" type="hidden" value={selectedColor} />
+                    {colorPresets.map((preset) => (
+                      <button
+                        key={preset.hex}
+                        type="button"
+                        className={`resource-color-swatch${selectedColor.toUpperCase() === preset.hex ? ' resource-color-swatch--selected' : ''}`}
+                        style={{ backgroundColor: preset.hex }}
+                        aria-label={`Cor ${preset.label}`}
+                        aria-pressed={selectedColor.toUpperCase() === preset.hex}
+                        onClick={() => setSelectedColor(preset.hex)}
+                      />
+                    ))}
+                    <input
+                      aria-label="Cor personalizada"
+                      type="color"
+                      value={selectedColor || '#2563EB'}
+                      onChange={(event) => setSelectedColor(event.target.value.toUpperCase())}
+                    />
+                    {selectedColor && (
+                      <button type="button" className="resource-color-clear" onClick={() => setSelectedColor('')}>
+                        Limpar
+                      </button>
+                    )}
+                  </div>
+                </label>
+                <small>Usada para identificar visualmente os horários deste {kind === 'modalities' ? 'tipo de aula' : 'serviço'} na agenda, mesmo sem pacientes agendados.</small>
+              </div>
+            )}
             <label className="resource-form__active"><input name="active" type="checkbox" defaultChecked={editing?.active ?? true} /> Ativo para novos agendamentos</label>
             <div className="resource-form__actions"><Button type="submit" loading={saving}>Salvar recurso</Button><Button type="button" variant="secondary" disabled={saving} onClick={() => { setError(null); setScreen({ type: 'list' }) }}>Cancelar</Button></div>
           </form>
@@ -245,7 +301,10 @@ export function ResourcesPage() {
         {canRead && <div className="resource-filter" aria-label="Filtrar por situação">{(['all', 'active', 'inactive'] as ResourceStatusFilter[]).map((value) => <button key={value} type="button" aria-pressed={status === value} onClick={() => setStatus(value)}>{value === 'all' ? 'Todos' : value === 'active' ? 'Ativos' : 'Inativos'}</button>)}</div>}
         {loading ? <LoadingState title="Carregando recursos…" /> : !canRead ? <EmptyState title="Acesso restrito" description="Sua função não permite consultar os recursos desta organização." /> : records.length === 0 ? <EmptyState title={`Nenhum item em ${kindLabels[kind].label.toLowerCase()}`} description="Cadastre o primeiro recurso para preparar a agenda." action={canManage ? <Button type="button" onClick={() => openComposer()}>Novo recurso</Button> : undefined} /> : (
           <ul className="resource-list" aria-label={kindLabels[kind].label}>
-            {records.map((resource) => <li key={resource.id}><div><span><strong>{resource.name}</strong><StatusBadge tone={resource.active ? 'success' : 'neutral'}>{resource.active ? 'Ativo' : 'Inativo'}</StatusBadge></span><p>{detail(kind, resource)}</p>{kind !== 'modalities' && <small>{resource.associationsCount} agendamento{resource.associationsCount === 1 ? '' : 's'} associado{resource.associationsCount === 1 ? '' : 's'}</small>}</div>{canManage && <div className="resource-list__actions"><Button type="button" variant="secondary" onClick={() => openComposer(resource)}>Editar</Button><Button type="button" variant="secondary" disabled={saving} onClick={() => void toggle(resource)}>{resource.active ? 'Inativar' : 'Ativar'}</Button></div>}</li>)}
+            {records.map((resource) => {
+              const swatchColor = 'color' in resource ? resource.color : null
+              return <li key={resource.id}><div><span>{swatchColor && <i className="resource-color-dot" style={{ backgroundColor: swatchColor }} aria-hidden="true" />}<strong>{resource.name}</strong><StatusBadge tone={resource.active ? 'success' : 'neutral'}>{resource.active ? 'Ativo' : 'Inativo'}</StatusBadge></span><p>{detail(kind, resource)}</p>{kind !== 'modalities' && <small>{resource.associationsCount} agendamento{resource.associationsCount === 1 ? '' : 's'} associado{resource.associationsCount === 1 ? '' : 's'}</small>}</div>{canManage && <div className="resource-list__actions"><Button type="button" variant="secondary" onClick={() => openComposer(resource)}>Editar</Button><Button type="button" variant="secondary" disabled={saving} onClick={() => void toggle(resource)}>{resource.active ? 'Inativar' : 'Ativar'}</Button></div>}</li>
+            })}
           </ul>
         )}
       </Card>
