@@ -3,9 +3,23 @@ import { getDatabaseUrl } from './config.mjs'
 
 const { Client } = pg
 
+async function connectWithRetry(connectionString, maxAttempts = 10, delayMs = 1500) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const client = new Client({ connectionString })
+    try {
+      await client.connect()
+      return client
+    } catch (error) {
+      await client.end().catch(() => undefined)
+      if (attempt === maxAttempts) throw error
+      console.warn(`aguardando PostgreSQL (${attempt}/${maxAttempts}): ${error.message}`)
+      await new Promise((resolve) => setTimeout(resolve, delayMs))
+    }
+  }
+}
+
 async function prepareDatabase() {
-  const client = new Client({ connectionString: getDatabaseUrl() })
-  await client.connect()
+  const client = await connectWithRetry(getDatabaseUrl())
   try {
     await client.query(`
       DO $$

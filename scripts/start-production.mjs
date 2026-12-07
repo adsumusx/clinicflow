@@ -11,8 +11,12 @@ function runNode(script) {
   })
 }
 
-if (process.env.RENDER_EXTERNAL_URL && !process.env.PASSWORD_RESET_BASE_URL) {
-  process.env.PASSWORD_RESET_BASE_URL = `${process.env.RENDER_EXTERNAL_URL}/#reset-password`
+const externalBaseUrl =
+  process.env.RENDER_EXTERNAL_URL ??
+  (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : undefined)
+
+if (externalBaseUrl && !process.env.PASSWORD_RESET_BASE_URL) {
+  process.env.PASSWORD_RESET_BASE_URL = `${externalBaseUrl}/#reset-password`
 }
 
 await runNode('scripts/db/prepare-database.mjs')
