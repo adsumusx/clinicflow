@@ -166,6 +166,66 @@ function normalizePlanInput(input) {
   return { name, priceCents, billingRule, active, kind, sessionCount, serviceId }
 }
 
+function normalizePlanPatch(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new ServiceError(400, 'INVALID_PLAN', 'Informe os dados para atualização do plano.')
+  }
+  const patch = {}
+  if (input.name !== undefined) {
+    const name = requireText(input.name, 120)
+    if (!name || name.length < 2) {
+      throw new ServiceError(400, 'INVALID_PLAN', 'O nome do plano deve ter entre 2 e 120 caracteres.')
+    }
+    patch.name = name
+  }
+  if (input.priceCents !== undefined) {
+    const priceCents = Number(input.priceCents)
+    if (!Number.isInteger(priceCents) || priceCents < 0) {
+      throw new ServiceError(400, 'INVALID_PLAN', 'O valor do plano deve ser um número inteiro em centavos maior ou igual a zero.')
+    }
+    patch.priceCents = priceCents
+  }
+  if (input.active !== undefined) {
+    if (typeof input.active !== 'boolean') {
+      throw new ServiceError(400, 'INVALID_PLAN', 'A situação do plano é inválida.')
+    }
+    patch.active = input.active
+  }
+  if (input.billingRule !== undefined) {
+    if (!input.billingRule || typeof input.billingRule !== 'object' || Array.isArray(input.billingRule)) {
+      throw new ServiceError(400, 'INVALID_PLAN', 'Regra de faturamento inválida.')
+    }
+    patch.billingRule = input.billingRule
+  }
+  if (input.kind !== undefined) {
+    const kind = String(input.kind)
+    if (kind !== 'monthly' && kind !== 'package') {
+      throw new ServiceError(400, 'INVALID_PLAN', 'O plano deve ser mensalidade ou pacote de sessões.')
+    }
+    patch.kind = kind
+  }
+  if (input.sessionCount !== undefined) {
+    if (input.sessionCount === null || input.sessionCount === '') {
+      patch.sessionCount = null
+    } else {
+      const sessionCount = Number(input.sessionCount)
+      if (!Number.isInteger(sessionCount) || sessionCount < 1 || sessionCount > 500) {
+        throw new ServiceError(400, 'INVALID_PLAN', 'Informe a quantidade de sessões do pacote, entre 1 e 500.')
+      }
+      patch.sessionCount = sessionCount
+    }
+  }
+  if (input.serviceId !== undefined) {
+    patch.serviceId = input.serviceId === null || input.serviceId === ''
+      ? null
+      : requireUuid(input.serviceId, 'INVALID_PLAN', 'Escolha um serviço válido para o pacote.')
+  }
+  if (Object.keys(patch).length === 0) {
+    throw new ServiceError(400, 'INVALID_PLAN', 'Informe ao menos um campo para atualizar o plano.')
+  }
+  return patch
+}
+
 function normalizeContractInput(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new ServiceError(400, 'INVALID_CONTRACT', 'Informe os dados do contrato.')
@@ -955,7 +1015,13 @@ function normalizeScheduleGridInput(input) {
   const modalityId = requireUuid(
     input.modalityId, 'INVALID_SCHEDULE_GRID', 'Escolha a modalidade da turma.',
   )
-  const weekday = Number(input.weekday)
+  const weekdayNames = ['', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado', 'domingo']
+  const rawWeekdays = Array.isArray(input.weekdays) && input.weekdays.length > 0
+    ? input.weekdays
+    : input.weekday !== undefined && input.weekday !== null && input.weekday !== ''
+      ? [input.weekday]
+      : []
+  const weekdays = [...new Set(rawWeekdays.map(Number))].sort((left, right) => left - right)
   const localStartTime = normalizeTime(input.localStartTime)
   const durationMinutes = Number(input.durationMinutes)
   const capacity = Number(input.capacity)
@@ -967,8 +1033,12 @@ function normalizeScheduleGridInput(input) {
   } catch {
     throw new ServiceError(400, 'INVALID_SCHEDULE_GRID', 'Informe um fuso horário IANA válido.')
   }
-  if (!Number.isInteger(weekday) || weekday < 1 || weekday > 7 || !localStartTime) {
-    throw new ServiceError(400, 'INVALID_SCHEDULE_GRID', 'Informe o dia e o horário da turma.')
+  if (
+    weekdays.length === 0
+    || weekdays.some((day) => !Number.isInteger(day) || day < 1 || day > 7)
+    || !localStartTime
+  ) {
+    throw new ServiceError(400, 'INVALID_SCHEDULE_GRID', 'Informe ao menos um dia da semana e o horário da turma.')
   }
   if (!Number.isInteger(durationMinutes) || durationMinutes < 5 || durationMinutes > 1440) {
     throw new ServiceError(400, 'INVALID_SCHEDULE_GRID', 'A duração da turma deve ficar entre 5 e 1440 minutos.')
@@ -987,21 +1057,38 @@ function normalizeScheduleGridInput(input) {
     throw new ServiceError(400, 'INVALID_SCHEDULE_GRID', 'Informe a data inicial da grade.')
   }
   const start = parseIsoDateUtc(startsOn)
-  const delta = (weekday - isoWeekday(start) + 7) % 7
-  const first = addUtcDays(start, delta)
   const [hour, minute] = localStartTime.split(':').map(Number)
-  const occurrences = Array.from({ length: occurrenceCount }, (_, index) => (
-    calendarParts(addUtcDays(first, index * 7), hour, minute)
-  ))
+  const entries = weekdays.map((day) => {
+    const delta = (day - isoWeekday(start) + 7) % 7
+    const first = addUtcDays(start, delta)
+    const dayOccurrences = Array.from({ length: occurrenceCount }, (_, index) => (
+      calendarParts(addUtcDays(first, index * 7), hour, minute)
+    ))
+    let entryName = name
+    if (weekdays.length > 1) {
+      const suffix = ` (${weekdayNames[day]})`
+      const base = name.slice(0, Math.max(2, 120 - suffix.length)).trim()
+      entryName = `${base}${suffix}`
+    }
+    return {
+      name: entryName,
+      weekday: day,
+      occurrences: dayOccurrences,
+      seriesEnd: localDate(dayOccurrences.at(-1)),
+    }
+  })
   const purpose = input.purpose ? String(input.purpose) : 'regular'
   if (!['regular', 'replacement', 'both'].includes(purpose)) {
     throw new ServiceError(400, 'INVALID_SCHEDULE_GRID', 'Informe uma finalidade válida para a grade.')
   }
   return {
-    name, professionalId, unitId, modalityId, weekday, localStartTime,
-    durationMinutes, capacity, occurrenceCount, timezone, startsOn, occurrences, purpose,
+    name, professionalId, unitId, modalityId,
+    weekday: weekdays[0], weekdays,
+    localStartTime, durationMinutes, capacity, occurrenceCount, timezone, startsOn,
+    occurrences: entries[0].occurrences, purpose,
     recurrenceExpression: `FREQ=WEEKLY;INTERVAL=1;COUNT=${occurrenceCount}`,
-    seriesEnd: localDate(occurrences.at(-1)),
+    seriesEnd: entries[0].seriesEnd,
+    entries,
   }
 }
 
@@ -2555,12 +2642,16 @@ export class AuthService {
     if (!archived) throw new ServiceError(404, 'CLIENT_NOT_FOUND', 'Cliente não encontrado.')
   }
 
-  async listPlans(token, organizationId) {
+  async listPlans(token, organizationId, options = {}) {
     const session = await this.getSession(token)
     this.#requireAnyPermission(session, organizationId, [
       'finance.read', 'clients.read', 'clients.manage', 'finance.manage',
     ])
-    return this.repository.listPlans({ actorUserId: session.user.id, organizationId })
+    return this.repository.listPlans({
+      actorUserId: session.user.id,
+      organizationId,
+      ...(options?.includeInactive ? { includeInactive: true } : {}),
+    })
   }
 
   async createPlan(token, organizationId, input) {
@@ -2568,6 +2659,30 @@ export class AuthService {
     this.#requirePermission(session, organizationId, 'finance.manage')
     const plan = normalizePlanInput(input)
     return this.repository.createPlan({ actorUserId: session.user.id, organizationId, plan })
+  }
+
+  async updatePlan(token, organizationId, planId, input) {
+    const session = await this.getSession(token)
+    this.#requirePermission(session, organizationId, 'finance.manage')
+    if (!uuidPattern.test(planId)) {
+      throw new ServiceError(404, 'PLAN_NOT_FOUND', 'Plano não encontrado.')
+    }
+    const patch = normalizePlanPatch(input)
+    try {
+      const updated = await this.repository.updatePlan({
+        actorUserId: session.user.id,
+        organizationId,
+        planId,
+        patch,
+      })
+      if (!updated) throw new ServiceError(404, 'PLAN_NOT_FOUND', 'Plano não encontrado.')
+      return updated
+    } catch (error) {
+      if (error?.code === '23505') {
+        throw new ServiceError(409, 'PLAN_DUPLICATE', 'Já existe outro plano com esse nome.')
+      }
+      throw error
+    }
   }
 
   async listClientContracts(token, organizationId, clientId) {

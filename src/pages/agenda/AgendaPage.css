@@ -22,9 +22,12 @@
 
 .agenda-toolbar__month { display: flex; align-items: center; gap: var(--space-2); }
 .agenda-toolbar__month button,
-.agenda-toolbar__today { display: grid; min-width: var(--size-touch-target); min-height: var(--size-touch-target); place-items: center; border: 1px solid var(--color-outline-variant); border-radius: var(--radius-lg); color: var(--color-primary); background: var(--color-surface-container-lowest); cursor: pointer; }
+.agenda-toolbar__today,
+.agenda-toolbar__toggle { display: grid; min-width: var(--size-touch-target); min-height: var(--size-touch-target); place-items: center; border: 1px solid var(--color-outline-variant); border-radius: var(--radius-lg); color: var(--color-primary); background: var(--color-surface-container-lowest); cursor: pointer; font: inherit; }
 .agenda-toolbar__month button .icon { width: 1.125rem; height: 1.125rem; }
-.agenda-toolbar__today { display: inline-flex; padding: var(--space-2) var(--space-4); font-weight: var(--font-weight-label-md); }
+.agenda-toolbar__today,
+.agenda-toolbar__toggle { display: inline-flex; padding: var(--space-2) var(--space-4); font-weight: var(--font-weight-label-md); }
+.agenda-toolbar__toggle[aria-pressed='true'] { border-color: var(--color-primary); background: var(--color-primary-fixed); color: var(--color-on-primary-fixed-variant); }
 
 .date-picker {
   display: grid;
@@ -144,6 +147,7 @@
 }
 .schedule-operations__message { margin: 0; padding: var(--space-3) var(--space-4); border-radius: var(--radius-lg); color: var(--color-on-primary-container); background: var(--color-primary-container); }
 .schedule-operations__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-5); align-items: start; }
+.schedule-operations__grid--single { grid-template-columns: 1fr; }
 .schedule-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); }
 .schedule-form label { display: grid; gap: var(--space-2); color: var(--color-on-surface-variant); font-size: var(--font-size-label-md); font-weight: var(--font-weight-label-md); }
 .schedule-form input,

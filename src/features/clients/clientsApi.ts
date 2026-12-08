@@ -283,8 +283,19 @@ export interface UpdateContractInput {
   agreedPriceCents?: number
 }
 
-export function listPlans(organizationId: string) {
-  return apiRequest<PlanRecord[]>(`/api/organizations/${organizationId}/plans`)
+export interface UpdatePlanInput {
+  name?: string
+  priceCents?: number
+  billingRule?: Record<string, unknown>
+  kind?: 'monthly' | 'package'
+  sessionCount?: number | null
+  serviceId?: string | null
+  active?: boolean
+}
+
+export function listPlans(organizationId: string, options?: { includeInactive?: boolean }) {
+  const suffix = options?.includeInactive ? '?includeInactive=true' : ''
+  return apiRequest<PlanRecord[]>(`/api/organizations/${organizationId}/plans${suffix}`)
 }
 
 export function listProfessionals(organizationId: string) {
@@ -314,6 +325,17 @@ export function createPlan(
 ) {
   return apiRequest<PlanRecord>(`/api/organizations/${organizationId}/plans`, {
     method: 'POST',
+    body: JSON.stringify(input),
+  })
+}
+
+export function updatePlan(
+  organizationId: string,
+  planId: string,
+  input: UpdatePlanInput,
+) {
+  return apiRequest<PlanRecord>(`/api/organizations/${organizationId}/plans/${planId}`, {
+    method: 'PATCH',
     body: JSON.stringify(input),
   })
 }

@@ -244,12 +244,33 @@ function isRuleBlockedOnDay(rule: AvailabilityRule, day: AgendaDay, allRules: Av
   })
 }
 
+function clockMinutes(hhmm: string) {
+  const [hours, minutes] = hhmm.split(':').map(Number)
+  return (hours || 0) * 60 + (minutes || 0)
+}
+
+function ruleHasOverlappingAppointment(
+  rule: AvailabilityRule,
+  dayAppointments: AppointmentRecord[],
+) {
+  const ruleStart = clockMinutes(rule.localStartTime?.slice(0, 5) ?? '08:00')
+  const ruleEnd = clockMinutes(rule.localEndTime?.slice(0, 5) ?? '18:00')
+  return dayAppointments.some((item) => {
+    if (item.professional.id !== rule.professionalId || item.unit.id !== rule.unitId) return false
+    const apptStart = clockMinutes(localClock(item.startsAt))
+    const rawEnd = clockMinutes(localClock(item.endsAt))
+    const apptEnd = rawEnd > apptStart ? rawEnd : 24 * 60
+    return apptStart < ruleEnd && apptEnd > ruleStart
+  })
+}
+
 function slotsFor(
   day: AgendaDay,
   operational: AppointmentRecord[],
   rules: AvailabilityRule[],
   professionalFilter: string,
   canManage: boolean,
+  showAvailability: boolean,
 ): TimelineSlot[] {
   const filteredAppointments = operational
     .filter((item) => item.status !== 'cancelled' && localDay(item.startsAt) === day.iso)
@@ -257,31 +278,34 @@ function slotsFor(
 
   const appointmentSlots: TimelineSlot[] = filteredAppointments.map((item) => slotFromRecord(item, canManage))
 
-  const availabilitySlots: TimelineSlot[] = rules
-    .filter((rule) => rule.active && rule.kind === 'working_hours' && rule.weekday === day.isoWeekday)
-    .filter((rule) => !professionalFilter || rule.professionalId === professionalFilter)
-    .filter((rule) => !isRuleBlockedOnDay(rule, day, rules))
-    .map((rule) => {
-      const startTime = rule.localStartTime?.slice(0, 5) ?? '08:00'
-      const endTime = rule.localEndTime?.slice(0, 5) ?? '18:00'
-      const title = rule.serviceName ?? rule.modalityName ?? rule.label ?? 'Horário disponível'
-      return {
-        id: `avail-${rule.id}`,
-        time: startTime,
-        endTime,
-        variant: 'availability' as const,
-        title,
-        professionalId: rule.professionalId,
-        professionalName: rule.professionalName,
-        unitId: rule.unitId,
-        unitName: rule.unitName,
-        serviceId: rule.serviceId ?? null,
-        modalityId: rule.modalityId ?? null,
-        attendanceMode: rule.attendanceMode ?? null,
-        clientLimit: rule.clientLimit ?? 1,
-        color: rule.color ?? null,
-      }
-    })
+  const availabilitySlots: TimelineSlot[] = showAvailability
+    ? rules
+      .filter((rule) => rule.active && rule.kind === 'working_hours' && rule.weekday === day.isoWeekday)
+      .filter((rule) => !professionalFilter || rule.professionalId === professionalFilter)
+      .filter((rule) => !isRuleBlockedOnDay(rule, day, rules))
+      .filter((rule) => !ruleHasOverlappingAppointment(rule, filteredAppointments))
+      .map((rule) => {
+        const startTime = rule.localStartTime?.slice(0, 5) ?? '08:00'
+        const endTime = rule.localEndTime?.slice(0, 5) ?? '18:00'
+        const title = rule.serviceName ?? rule.modalityName ?? rule.label ?? 'Horário disponível'
+        return {
+          id: `avail-${rule.id}`,
+          time: startTime,
+          endTime,
+          variant: 'availability' as const,
+          title,
+          professionalId: rule.professionalId,
+          professionalName: rule.professionalName,
+          unitId: rule.unitId,
+          unitName: rule.unitName,
+          serviceId: rule.serviceId ?? null,
+          modalityId: rule.modalityId ?? null,
+          attendanceMode: rule.attendanceMode ?? null,
+          clientLimit: rule.clientLimit ?? 1,
+          color: rule.color ?? null,
+        }
+      })
+    : []
 
   return [...appointmentSlots, ...availabilitySlots].sort(
     (left, right) =>
@@ -298,6 +322,7 @@ interface AgendaPageProps {
 export function AgendaPage({ openComposerRequest = 0 }: AgendaPageProps) {
   const { session } = useAuth()
   const organization = session?.organizations.find((item) => item.id === session.organizationId)
+  const isAdmin = organization?.roleCode === 'owner' || organization?.roleCode === 'admin'
   const currentDay = todayIso()
   const [weekMonday, setWeekMonday] = useState(() => mondayOf(currentDay))
   const [selectedIso, setSelectedIso] = useState(currentDay)
@@ -306,6 +331,7 @@ export function AgendaPage({ openComposerRequest = 0 }: AgendaPageProps) {
   const [refreshToken, setRefreshToken] = useState(0)
   const [professionalFilter, setProfessionalFilter] = useState('')
   const [viewMode, setViewMode] = useState<'timeline' | 'columns'>('timeline')
+  const [showAvailability, setShowAvailability] = useState(true)
   const [enrollingId, setEnrollingId] = useState<string | null>(null)
   const [enrollClientId, setEnrollClientId] = useState('')
   const [enrollStatus, setEnrollStatus] = useState<string | null>(null)
@@ -322,8 +348,12 @@ export function AgendaPage({ openComposerRequest = 0 }: AgendaPageProps) {
   const weekDays = weekOf(weekMonday)
   const selectedDate = weekDays.find((date) => date.iso === selectedIso) ?? buildDay(selectedIso)
   const visibleSlots = useMemo(
-    () => slotsFor(selectedDate, snapshot.appointments, snapshot.rules, professionalFilter, snapshot.canManage),
-    [selectedDate, snapshot.appointments, snapshot.rules, professionalFilter, snapshot.canManage],
+    () => slotsFor(selectedDate, snapshot.appointments, snapshot.rules, professionalFilter, snapshot.canManage, isAdmin && showAvailability),
+    [selectedDate, snapshot.appointments, snapshot.rules, professionalFilter, snapshot.canManage, isAdmin, showAvailability],
+  )
+  const hasWorkingHoursRules = useMemo(
+    () => snapshot.rules.some((rule) => rule.active && rule.kind === 'working_hours'),
+    [snapshot.rules],
   )
   const appointmentCount = visibleSlots.filter((slot) => slot.variant !== 'availability').length
 
@@ -416,10 +446,10 @@ export function AgendaPage({ openComposerRequest = 0 }: AgendaPageProps) {
                 {slot.title}
               </h2>
               <p>
-                <Icon name="map-pin" /> {slot.unitName} · {slot.time}–{slot.endTime} · {slot.professionalName}
+                <Icon name="map-pin" /> Expediente · {slot.unitName} · {slot.time}–{slot.endTime} · {slot.professionalName}
               </p>
             </div>
-            <span className="capacity-badge capacity-badge--available">{modeLabel}</span>
+            <span className="capacity-badge capacity-badge--available">Expediente livre · {modeLabel}</span>
           </header>
           {snapshot.canManage && (
             <div className="availability-slot__actions">
@@ -605,6 +635,16 @@ export function AgendaPage({ openComposerRequest = 0 }: AgendaPageProps) {
                 Por profissional
               </button>
             </div>
+          )}
+          {isAdmin && hasWorkingHoursRules && (
+            <button
+              type="button"
+              className="agenda-toolbar__toggle"
+              aria-pressed={showAvailability}
+              onClick={() => setShowAvailability((current) => !current)}
+            >
+              {showAvailability ? 'Ocultar expedientes' : 'Mostrar expedientes'}
+            </button>
           )}
           <button className="agenda-toolbar__today" type="button" onClick={() => showDate(currentDay)}>Hoje</button>
         </div>

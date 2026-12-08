@@ -1458,6 +1458,84 @@ describe('planos e contratos de clientes', () => {
       .rejects.toMatchObject({ code: 'INVALID_PLAN' })
   })
 
+  it('atualiza e inativa planos com validação de patch', async () => {
+    const repo = contractRepository({
+      updatePlan: vi.fn(async ({ planId: id, patch }) => ({ id, name: 'Pilates 2x', active: true, ...patch })),
+    })
+    const service = authService(repo)
+
+    const updated = await service.updatePlan('token', 'org-a', planId, {
+      name: '  Pilates 3x/semana  ',
+      priceCents: 38000,
+      active: false,
+    })
+    expect(updated).toMatchObject({
+      id: planId,
+      name: 'Pilates 3x/semana',
+      priceCents: 38000,
+      active: false,
+    })
+    expect(repo.updatePlan).toHaveBeenCalledWith(expect.objectContaining({
+      organizationId: 'org-a',
+      planId,
+      patch: { name: 'Pilates 3x/semana', priceCents: 38000, active: false },
+    }))
+
+    await expect(service.updatePlan('token', 'org-a', planId, {}))
+      .rejects.toMatchObject({ code: 'INVALID_PLAN' })
+    await expect(service.updatePlan('token', 'org-a', 'invalid-id', { active: false }))
+      .rejects.toMatchObject({ code: 'PLAN_NOT_FOUND' })
+  })
+
+  it('cria grade de horários replicando vários dias da semana com nomes distintos', async () => {
+    const proId = 'aaaaaaaa-2000-4000-8000-000000000001'
+    const unitId = 'aaaaaaaa-3000-4000-8000-000000000001'
+    const modalityId = 'aaaaaaaa-4000-4000-8000-000000000001'
+    const repo = contractRepository({
+      getSession: vi.fn(async () => ({
+        user: { id: 'user-a', email: 'ana@example.com' },
+        organizationId: 'org-a',
+        organizations: [{
+          id: 'org-a', name: 'Clínica A', roleCode: 'owner', roleName: 'Proprietário',
+          permissions: ['schedule.read', 'schedule.manage'],
+        }],
+        expiresAt: new Date(Date.now() + 60_000),
+      })),
+      createScheduleGrid: vi.fn(async ({ grid }) => ({
+        id: 'grid-1',
+        ids: grid.entries.map((_, i) => `grid-${i + 1}`),
+        gridsCreated: grid.entries.length,
+        appointmentsCreated: grid.entries.reduce((sum, entry) => sum + entry.occurrences.length, 0),
+      })),
+    })
+    const service = authService(repo)
+
+    const result = await service.createScheduleGrid('token', 'org-a', {
+      name: 'Pilates 07h',
+      professionalId: proId,
+      unitId,
+      modalityId,
+      weekdays: [1, 3, 5],
+      localStartTime: '07:00',
+      durationMinutes: 50,
+      capacity: 5,
+      occurrenceCount: 4,
+      startsOn: '2026-12-14',
+      timezone: 'America/Sao_Paulo',
+      purpose: 'both',
+    })
+
+    expect(result.gridsCreated).toBe(3)
+    expect(result.appointmentsCreated).toBe(12)
+    const calledGrid = repo.createScheduleGrid.mock.calls[0][0].grid
+    expect(calledGrid.weekdays).toEqual([1, 3, 5])
+    expect(calledGrid.entries.map((entry) => entry.name)).toEqual([
+      'Pilates 07h (segunda)',
+      'Pilates 07h (quarta)',
+      'Pilates 07h (sexta)',
+    ])
+  })
+
   it('cria contrato para o cliente e valida datas e vigência', async () => {
     const repo = contractRepository({
       createClientContract: vi.fn(async ({ contract }) => ({ id: contractId, ...contract })),

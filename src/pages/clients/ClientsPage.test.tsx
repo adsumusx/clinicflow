@@ -14,8 +14,14 @@ const mocks = vi.hoisted(() => ({
   createClientClinicalRecord: vi.fn(),
   listPlans: vi.fn(),
   createPlan: vi.fn(),
+  updatePlan: vi.fn(),
+  listProfessionals: vi.fn(),
   createClientContract: vi.fn(),
   updateClientContract: vi.fn(),
+}))
+
+vi.mock('@/features/resources', () => ({
+  listResources: vi.fn(async () => ({ modalities: [], services: [], rooms: [], equipment: [], units: [] })),
 }))
 
 vi.mock('@/features/auth', () => ({
@@ -101,6 +107,7 @@ describe('ClientsPage - Gestão de Contratos de Clientes', () => {
     mocks.getClientProfile.mockResolvedValue(sampleProfile)
     mocks.listReplacementCredits.mockResolvedValue({ balance: 0, credits: [] })
     mocks.listPlans.mockResolvedValue(samplePlans)
+    mocks.listProfessionals.mockResolvedValue([])
     vi.spyOn(window, 'confirm').mockReturnValue(true)
   })
 
@@ -186,6 +193,91 @@ describe('ClientsPage - Gestão de Contratos de Clientes', () => {
         'contract-1',
         { status: 'cancelled' },
       )
+    })
+  })
+
+  it('permite editar valor e data de término de um contrato ativo', async () => {
+    mocks.updateClientContract.mockResolvedValue({
+      id: 'contract-1',
+      agreedPriceCents: 31000,
+      endsOn: '2027-03-01',
+      status: 'active',
+    })
+
+    render(<ClientsPage />)
+
+    expect(await screen.findByText('Ana Paula Santos')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Ver perfil' }))
+    expect(await screen.findByText('Plano Pilates 2x/semana')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Editar contrato' }))
+    expect(await screen.findByText('Editar contrato: Plano Pilates 2x/semana')).toBeInTheDocument()
+
+    const priceInput = screen.getByLabelText(/Valor mensal acordado/i)
+    fireEvent.change(priceInput, { target: { value: '310.00' } })
+    const endsOnInput = screen.getByLabelText(/Data de término/i)
+    fireEvent.change(endsOnInput, { target: { value: '2027-03-01' } })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar contrato' }))
+
+    await waitFor(() => {
+      expect(mocks.updateClientContract).toHaveBeenCalledWith(
+        'org-test',
+        'client-1',
+        'contract-1',
+        { agreedPriceCents: 31000, endsOn: '2027-03-01' },
+      )
+    })
+  })
+
+  it('permite editar e inativar planos da clínica', async () => {
+    mocks.updatePlan
+      .mockResolvedValueOnce({
+        ...samplePlans[1],
+        name: 'Plano Fisioterapia Atualizado',
+        priceCents: 34000,
+      })
+      .mockResolvedValueOnce({
+        ...samplePlans[1],
+        name: 'Plano Fisioterapia Atualizado',
+        priceCents: 34000,
+        active: false,
+      })
+
+    render(<ClientsPage />)
+
+    expect(await screen.findByText('Ana Paula Santos')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Planos da clínica' }))
+
+    expect(await screen.findByText('Plano Fisioterapia Duo')).toBeInTheDocument()
+    expect(mocks.listPlans).toHaveBeenCalledWith('org-test', { includeInactive: true })
+
+    // Lista é ordenada alfabeticamente: "Plano Fisioterapia Duo" (plan-2) é o primeiro
+    const editButtons = screen.getAllByRole('button', { name: 'Editar' })
+    fireEvent.click(editButtons[0])
+
+    expect(screen.getByText('Editar plano')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Nome do plano'), { target: { value: 'Plano Fisioterapia Atualizado' } })
+    fireEvent.change(screen.getByLabelText(/Valor mensal/i), { target: { value: '340.00' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar alterações' }))
+
+    await waitFor(() => {
+      expect(mocks.updatePlan).toHaveBeenCalledWith(
+        'org-test',
+        'plan-2',
+        expect.objectContaining({
+          name: 'Plano Fisioterapia Atualizado',
+          priceCents: 34000,
+          kind: 'monthly',
+        }),
+      )
+    })
+
+    const inactivateButtons = screen.getAllByRole('button', { name: 'Inativar' })
+    fireEvent.click(inactivateButtons[0])
+
+    await waitFor(() => {
+      expect(mocks.updatePlan).toHaveBeenCalledWith('org-test', 'plan-2', { active: false })
     })
   })
 })

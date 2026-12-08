@@ -15,6 +15,7 @@ import {
   scheduleContractSessions,
   updateClient,
   updateClientContract,
+  updatePlan,
   type ClientInput,
   type ClientProfile,
   type ClientRecord,
@@ -139,13 +140,22 @@ export function ClientsPage() {
 
   const [contractFormOpen, setContractFormOpen] = useState(false)
   const [availablePlans, setAvailablePlans] = useState<PlanRecord[]>([])
+  const [catalogPlans, setCatalogPlans] = useState<PlanRecord[]>([])
   const [selectedPlanId, setSelectedPlanId] = useState('')
   const [newPlanName, setNewPlanName] = useState('')
   const [contractStartsOn, setContractStartsOn] = useState('')
   const [contractEndsOn, setContractEndsOn] = useState('')
   const [contractPrice, setContractPrice] = useState('')
   const [savingContract, setSavingContract] = useState(false)
+  const [editingContractId, setEditingContractId] = useState<string | null>(null)
+  const [editContractPrice, setEditContractPrice] = useState('')
+  const [editContractEndsOn, setEditContractEndsOn] = useState('')
   const [plansOpen, setPlansOpen] = useState(false)
+  const [editingPlanId, setEditingPlanId] = useState<string | null>(null)
+  const [planNameDraft, setPlanNameDraft] = useState('')
+  const [planPriceDraft, setPlanPriceDraft] = useState('250.00')
+  const [planSessionCountDraft, setPlanSessionCountDraft] = useState('8')
+  const [planServiceIdDraft, setPlanServiceIdDraft] = useState('')
   const [newPlanKind, setNewPlanKind] = useState<'monthly' | 'package'>('monthly')
   const [catalogKind, setCatalogKind] = useState<'monthly' | 'package'>('monthly')
   const [catalogServices, setCatalogServices] = useState<Array<{ id: string; name: string }>>([])
@@ -215,12 +225,41 @@ export function ClientsPage() {
     }
   }
 
+  function resetPlanDraft() {
+    setEditingPlanId(null)
+    setPlanNameDraft('')
+    setCatalogKind('monthly')
+    setPlanPriceDraft('250.00')
+    setPlanSessionCountDraft('8')
+    setPlanServiceIdDraft('')
+  }
+
+  function startEditPlan(plan: PlanRecord) {
+    setError(null)
+    setEditingPlanId(plan.id)
+    setPlanNameDraft(plan.name)
+    setCatalogKind(plan.kind === 'package' ? 'package' : 'monthly')
+    setPlanPriceDraft((plan.priceCents / 100).toFixed(2))
+    setPlanSessionCountDraft(String(plan.sessionCount ?? 8))
+    setPlanServiceIdDraft(plan.serviceId ?? '')
+  }
+
+  function sortPlans(plans: PlanRecord[]) {
+    return [...plans].sort((left, right) => (
+      Number(right.active !== false) - Number(left.active !== false)
+      || left.name.localeCompare(right.name, 'pt-BR')
+    ))
+  }
+
   async function openPlansCatalog() {
     if (!session?.organizationId) return
     setPlansOpen(true)
+    resetPlanDraft()
     setError(null)
     try {
-      setAvailablePlans(asPlans(await listPlans(session.organizationId)))
+      const plans = asPlans(await listPlans(session.organizationId, { includeInactive: true }))
+      setCatalogPlans(sortPlans(plans))
+      setAvailablePlans(plans.filter((plan) => plan.active !== false))
       await loadSaleCatalog()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Não foi possível carregar os planos da clínica.')
@@ -230,28 +269,66 @@ export function ClientsPage() {
   async function saveClinicPlan(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!session?.organizationId) return
-    const form = event.currentTarget
-    const data = new FormData(form)
-    const name = String(data.get('name') ?? '').trim()
-    const priceCents = Math.round(Number(data.get('price') ?? 0) * 100)
+    const name = planNameDraft.trim()
+    const priceCents = Math.round(Number(planPriceDraft) * 100)
+    const parsedSessions = Number(planSessionCountDraft)
     setSavingPlan(true)
     setError(null)
     try {
-      if (!name) throw new Error('Informe o nome do plano.')
+      if (name.length < 2) throw new Error('Informe o nome do plano (mínimo 2 caracteres).')
       if (!Number.isInteger(priceCents) || priceCents < 0) throw new Error('Informe um valor válido para o plano.')
-      const created = await createPlan(session.organizationId, {
-        name,
-        priceCents,
-        kind: catalogKind,
-        sessionCount: catalogKind === 'package' ? Number(data.get('sessionCount')) : undefined,
-        serviceId: catalogKind === 'package' ? String(data.get('serviceId') || '') || null : null,
+      if (catalogKind === 'package' && (!Number.isInteger(parsedSessions) || parsedSessions < 1 || parsedSessions > 500)) {
+        throw new Error('Informe a quantidade de sessões do pacote, entre 1 e 500.')
+      }
+      const saved = editingPlanId
+        ? await updatePlan(session.organizationId, editingPlanId, {
+            name,
+            priceCents,
+            kind: catalogKind,
+            sessionCount: catalogKind === 'package' ? parsedSessions : null,
+            serviceId: catalogKind === 'package' ? (planServiceIdDraft || null) : null,
+          })
+        : await createPlan(session.organizationId, {
+            name,
+            priceCents,
+            kind: catalogKind,
+            sessionCount: catalogKind === 'package' ? parsedSessions : undefined,
+            serviceId: catalogKind === 'package' ? (planServiceIdDraft || null) : null,
+          })
+      setCatalogPlans((current) => sortPlans([...current.filter((plan) => plan.id !== saved.id), saved]))
+      setAvailablePlans((current) => {
+        const without = current.filter((plan) => plan.id !== saved.id)
+        return saved.active !== false ? sortPlans([...without, saved]) : without
       })
-      setAvailablePlans((current) => [...current.filter((plan) => plan.id !== created.id), created].sort((left, right) => left.name.localeCompare(right.name, 'pt-BR')))
-      setMessage('Plano cadastrado. Ele já pode ser escolhido na venda do contrato.')
-      form.reset()
-      setCatalogKind('monthly')
+      setMessage(editingPlanId
+        ? 'Plano atualizado com sucesso. Contratos já firmados mantêm o valor acordado.'
+        : 'Plano cadastrado. Ele já pode ser escolhido na venda do contrato.')
+      resetPlanDraft()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Não foi possível salvar o plano.')
+    } finally {
+      setSavingPlan(false)
+    }
+  }
+
+  async function toggleClinicPlanActive(plan: PlanRecord) {
+    if (!session?.organizationId) return
+    setSavingPlan(true)
+    setError(null)
+    try {
+      const nextActive = plan.active === false
+      const updated = await updatePlan(session.organizationId, plan.id, { active: nextActive })
+      setCatalogPlans((current) => sortPlans([...current.filter((item) => item.id !== updated.id), updated]))
+      setAvailablePlans((current) => {
+        const without = current.filter((item) => item.id !== updated.id)
+        return updated.active !== false ? sortPlans([...without, updated]) : without
+      })
+      if (editingPlanId === plan.id && !nextActive) resetPlanDraft()
+      setMessage(nextActive
+        ? `Plano "${plan.name}" reativado com sucesso.`
+        : `Plano "${plan.name}" inativado. Contratos existentes permanecem preservados.`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Não foi possível alterar a situação do plano.')
     } finally {
       setSavingPlan(false)
     }
@@ -368,6 +445,40 @@ export function ClientsPage() {
         : 'As sessões deste pacote já estavam na agenda.')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Não foi possível gerar as sessões.')
+    } finally {
+      setSavingContract(false)
+    }
+  }
+
+  function startEditContract(contract: { id: string; agreedPriceCents: number; endsOn: string | null }) {
+    setError(null)
+    setContractFormOpen(false)
+    setEditingContractId(contract.id)
+    setEditContractPrice((contract.agreedPriceCents / 100).toFixed(2))
+    setEditContractEndsOn(contract.endsOn ?? '')
+  }
+
+  async function handleUpdateContract(event: FormEvent<HTMLFormElement>, contractId: string) {
+    event.preventDefault()
+    if (!session?.organizationId || !profile?.client.id) return
+    const agreedPriceCents = Math.round(Number(editContractPrice) * 100)
+    if (!Number.isInteger(agreedPriceCents) || agreedPriceCents < 0) {
+      setError('Informe um valor acordado válido.')
+      return
+    }
+    setSavingContract(true)
+    setError(null)
+    try {
+      await updateClientContract(session.organizationId, profile.client.id, contractId, {
+        agreedPriceCents,
+        endsOn: editContractEndsOn || null,
+      })
+      setEditingContractId(null)
+      setProfile(await getClientProfile(session.organizationId, profile.client.id))
+      await load()
+      setMessage('Contrato atualizado com sucesso.')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Não foi possível atualizar o contrato.')
     } finally {
       setSavingContract(false)
     }
@@ -570,38 +681,125 @@ export function ClientsPage() {
       {error && <ErrorState compact title="Não foi possível concluir" description={error} />}
 
       {plansOpen && canManageContracts && (
-        <Card title="Planos da clínica" description="Os planos cadastrados aqui aparecem na venda do contrato de cada paciente.">
-          {availablePlans.length === 0 ? <p>Nenhum plano ativo cadastrado.</p> : (
-            <ul className="client-profile__contract-list">
-              {availablePlans.map((plan) => (
-                <li key={plan.id}>
-                  <strong>{plan.name}</strong>
-                  <span>{plan.kind === 'package' ? `Pacote · ${plan.sessionCount ?? 0} sessões` : 'Mensalidade'} · {currency(plan.priceCents, plan.currency)}</span>
+        <Card
+          title="Planos da clínica"
+          description="Os planos ativos aparecem na venda do contrato. Inativar um plano preserva todos os contratos anteriores."
+        >
+          {catalogPlans.length === 0 ? <p>Nenhum plano cadastrado.</p> : (
+            <ul className="client-profile__contract-list plan-catalog-list">
+              {catalogPlans.map((plan) => (
+                <li
+                  key={plan.id}
+                  className={`client-contract-card plan-catalog-item${plan.active === false ? ' plan-catalog-item--inactive' : ''}`}
+                >
+                  <div className="client-contract-card__info">
+                    <span className="plan-catalog-item__title">
+                      <strong>{plan.name}</strong>
+                      <StatusBadge tone={plan.active === false ? 'neutral' : 'success'}>
+                        {plan.active === false ? 'Inativo' : 'Ativo'}
+                      </StatusBadge>
+                    </span>
+                    <span>
+                      {plan.kind === 'package' ? `Pacote · ${plan.sessionCount ?? 0} sessões` : 'Mensalidade'} · {currency(plan.priceCents, plan.currency)}
+                    </span>
+                  </div>
+                  <div className="client-contract-card__actions">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={savingPlan}
+                      onClick={() => startEditPlan(plan)}
+                    >
+                      Editar
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={savingPlan}
+                      onClick={() => void toggleClinicPlanActive(plan)}
+                    >
+                      {plan.active === false ? 'Reativar' : 'Inativar'}
+                    </Button>
+                  </div>
                 </li>
               ))}
             </ul>
           )}
           <form className="contract-form" onSubmit={saveClinicPlan}>
-            <label>Nome do plano<input name="name" required minLength={2} maxLength={120} placeholder="Ex.: Pilates 2x por semana" /></label>
-            <label>Tipo
+            <h4>{editingPlanId ? 'Editar plano' : 'Cadastrar novo plano'}</h4>
+            <label>
+              Nome do plano
+              <input
+                name="name"
+                required
+                minLength={2}
+                maxLength={120}
+                placeholder="Ex.: Pilates 2x por semana"
+                value={planNameDraft}
+                onChange={(event) => setPlanNameDraft(event.target.value)}
+              />
+            </label>
+            <label>
+              Tipo
               <select value={catalogKind} onChange={(event) => setCatalogKind(event.target.value as 'monthly' | 'package')}>
                 <option value="monthly">Mensalidade</option>
                 <option value="package">Pacote de sessões</option>
               </select>
             </label>
-            <label>Valor (R$)<input name="price" type="number" required min={0} step="0.01" defaultValue="250.00" /></label>
+            <label>
+              {catalogKind === 'package' ? 'Valor do pacote (R$)' : 'Valor mensal (R$)'}
+              <input
+                name="price"
+                type="number"
+                required
+                min={0}
+                step="0.01"
+                value={planPriceDraft}
+                onChange={(event) => setPlanPriceDraft(event.target.value)}
+              />
+            </label>
             {catalogKind === 'package' && <>
-              <label>Sessões<input name="sessionCount" type="number" required min={1} max={500} defaultValue={8} /></label>
-              <label>Serviço do pacote
-                <select name="serviceId" defaultValue="">
+              <label>
+                Sessões
+                <input
+                  name="sessionCount"
+                  type="number"
+                  required
+                  min={1}
+                  max={500}
+                  value={planSessionCountDraft}
+                  onChange={(event) => setPlanSessionCountDraft(event.target.value)}
+                />
+              </label>
+              <label>
+                Serviço do pacote
+                <select
+                  name="serviceId"
+                  value={planServiceIdDraft}
+                  onChange={(event) => setPlanServiceIdDraft(event.target.value)}
+                >
                   <option value="">Definir na venda</option>
                   {catalogServices.map((service) => <option key={service.id} value={service.id}>{service.name}</option>)}
                 </select>
               </label>
             </>}
             <div className="contract-form__actions">
-              <Button type="submit" disabled={savingPlan}>{savingPlan ? 'Salvando plano…' : 'Cadastrar plano'}</Button>
-              <Button type="button" variant="secondary" onClick={() => setPlansOpen(false)}>Fechar</Button>
+              <Button type="submit" disabled={savingPlan}>
+                {savingPlan ? 'Salvando plano…' : editingPlanId ? 'Salvar alterações' : 'Cadastrar plano'}
+              </Button>
+              {editingPlanId && (
+                <Button type="button" variant="secondary" disabled={savingPlan} onClick={resetPlanDraft}>
+                  Cancelar edição
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={savingPlan}
+                onClick={() => { resetPlanDraft(); setPlansOpen(false) }}
+              >
+                Fechar
+              </Button>
             </div>
           </form>
         </Card>
@@ -858,6 +1056,14 @@ export function ClientsPage() {
                                 type="button"
                                 variant="secondary"
                                 disabled={savingContract}
+                                onClick={() => startEditContract(contract)}
+                              >
+                                Editar contrato
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                disabled={savingContract}
                                 onClick={() => void handleCancelContract(contract.id)}
                               >
                                 Cancelar
@@ -878,6 +1084,49 @@ export function ClientsPage() {
                                 </Button>
                               )}
                             </div>
+                          )}
+                          {canManageContracts && editingContractId === contract.id && (
+                            <form
+                              className="contract-form contract-inline-edit"
+                              onSubmit={(event) => void handleUpdateContract(event, contract.id)}
+                            >
+                              <h4>Editar contrato: {contract.name}</h4>
+                              <label>
+                                {contract.kind === 'package' ? 'Valor do pacote (R$)' : 'Valor mensal acordado (R$)'}
+                                <input
+                                  name="editAgreedPrice"
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  required
+                                  value={editContractPrice}
+                                  onChange={(event) => setEditContractPrice(event.target.value)}
+                                />
+                              </label>
+                              <label>
+                                Data de término (opcional)
+                                <input
+                                  name="editEndsOn"
+                                  type="date"
+                                  min={contract.startsOn || undefined}
+                                  value={editContractEndsOn}
+                                  onChange={(event) => setEditContractEndsOn(event.target.value)}
+                                />
+                              </label>
+                              <div className="contract-form__actions">
+                                <Button type="submit" disabled={savingContract}>
+                                  {savingContract ? 'Salvando…' : 'Salvar contrato'}
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  disabled={savingContract}
+                                  onClick={() => setEditingContractId(null)}
+                                >
+                                  Fechar edição
+                                </Button>
+                              </div>
+                            </form>
                           )}
                         </li>
                       ))}

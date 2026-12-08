@@ -310,14 +310,29 @@ export function createHttpHandler(authService, options = {}) {
         ))
       }
 
-      const plansRoute = url.pathname.match(/^\/api\/organizations\/([0-9a-f-]+)\/plans$/i)
-      if (plansRoute && request.method === 'GET') {
-        return json(response, 200, await authService.listPlans(token, plansRoute[1]))
+      const plansRoute = url.pathname.match(
+        /^\/api\/organizations\/([0-9a-f-]+)\/plans(?:\/([0-9a-f-]+))?$/i,
+      )
+      if (plansRoute && !plansRoute[2] && request.method === 'GET') {
+        const includeInactive = url.searchParams.get('includeInactive') === 'true'
+        return json(
+          response,
+          200,
+          includeInactive
+            ? await authService.listPlans(token, plansRoute[1], { includeInactive: true })
+            : await authService.listPlans(token, plansRoute[1]),
+        )
       }
-      if (plansRoute && request.method === 'POST') {
+      if (plansRoute && !plansRoute[2] && request.method === 'POST') {
         requireSameOrigin(request)
         return json(response, 201, await authService.createPlan(
           token, plansRoute[1], await readJson(request),
+        ))
+      }
+      if (plansRoute && plansRoute[2] && (request.method === 'PATCH' || request.method === 'PUT')) {
+        requireSameOrigin(request)
+        return json(response, 200, await authService.updatePlan(
+          token, plansRoute[1], plansRoute[2], await readJson(request),
         ))
       }
 

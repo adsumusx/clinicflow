@@ -3121,7 +3121,7 @@ export class PostgresAuthRepository {
     })
   }
 
-  listPlans({ actorUserId, organizationId }) {
+  listPlans({ actorUserId, organizationId, includeInactive = false }) {
     return inTransaction(this.pool, async (client) => {
       await setTenantContext(client, actorUserId, organizationId)
       await this.#requireAnyPermission(client, actorUserId, organizationId, [
@@ -3130,9 +3130,10 @@ export class PostgresAuthRepository {
       const result = await client.query(
         `SELECT id, name, price_cents, currency, billing_rule, active, kind, session_count, service_id, created_at, updated_at
          FROM plans
-         WHERE organization_id = $1 AND active = true
-         ORDER BY name ASC, id ASC`,
-        [organizationId],
+         WHERE organization_id = $1
+           AND ($2::boolean OR active = true)
+         ORDER BY active DESC, name ASC, id ASC`,
+        [organizationId, Boolean(includeInactive)],
       )
       return result.rows.map(mapPlan)
     })
@@ -3172,6 +3173,70 @@ export class PostgresAuthRepository {
         minimalMetadata: {
           name: row.name,
           priceCents: Number(row.price_cents),
+        },
+      })
+      return mapPlan(row)
+    })
+  }
+
+  updatePlan({ actorUserId, organizationId, planId, patch }) {
+    return inTransaction(this.pool, async (client) => {
+      await setTenantContext(client, actorUserId, organizationId)
+      const actor = await this.#requirePermission(client, actorUserId, organizationId, 'finance.manage')
+      const existingRes = await client.query(
+        `SELECT id, name, price_cents, currency, billing_rule, active, kind, session_count, service_id
+         FROM plans
+         WHERE organization_id = $1 AND id = $2
+         FOR UPDATE`,
+        [organizationId, planId],
+      )
+      if (!existingRes.rowCount) return null
+      const existing = existingRes.rows[0]
+      const nextName = patch.name ?? existing.name
+      const nextPriceCents = patch.priceCents !== undefined ? patch.priceCents : Number(existing.price_cents)
+      const nextActive = patch.active !== undefined ? patch.active : existing.active
+      const nextKind = patch.kind ?? existing.kind ?? 'monthly'
+      const nextBillingRule = patch.billingRule !== undefined ? patch.billingRule : existing.billing_rule
+      let nextSessionCount = null
+      let nextServiceId = null
+      if (nextKind === 'package') {
+        nextSessionCount = patch.sessionCount !== undefined
+          ? patch.sessionCount
+          : (existing.session_count == null ? null : Number(existing.session_count))
+        if (!Number.isInteger(nextSessionCount) || nextSessionCount < 1 || nextSessionCount > 500) {
+          throw new ServiceError(400, 'INVALID_PLAN', 'Informe a quantidade de sessões do pacote, entre 1 e 500.')
+        }
+        nextServiceId = patch.serviceId !== undefined ? patch.serviceId : existing.service_id
+      }
+      const updated = await client.query(
+        `UPDATE plans
+         SET name = $3,
+             price_cents = $4,
+             billing_rule = $5,
+             active = $6,
+             kind = $7,
+             session_count = $8,
+             service_id = $9,
+             updated_at = now()
+         WHERE organization_id = $1 AND id = $2
+         RETURNING id, name, price_cents, currency, billing_rule, active, kind, session_count, service_id, created_at, updated_at`,
+        [
+          organizationId, planId, nextName, nextPriceCents,
+          JSON.stringify(nextBillingRule ?? { frequency: 'monthly', dueDay: 10 }),
+          nextActive, nextKind, nextSessionCount, nextServiceId,
+        ],
+      )
+      const row = updated.rows[0]
+      await appendAuditEvent(client, {
+        organizationId,
+        actorMembershipId: actor.id,
+        action: 'plan.updated',
+        targetType: 'plan',
+        targetId: row.id,
+        minimalMetadata: {
+          name: row.name,
+          priceCents: Number(row.price_cents),
+          active: row.active,
         },
       })
       return mapPlan(row)
@@ -6482,67 +6547,79 @@ export class PostgresAuthRepository {
       if (!modality.rowCount) {
         throw new ServiceError(400, 'INVALID_SCHEDULE_GRID', 'A modalidade da grade está inativa ou não existe.')
       }
-      const rule = await client.query(
-        `INSERT INTO recurrence_rules
-          (organization_id, recurrence_expression, series_start, series_end, timezone,
-           frequency, interval_count, occurrence_count, created_by_membership_id)
-         VALUES ($1, $2, $3, $4, $5, 'weekly', 1, $6, $7)
-         RETURNING id`,
-        [
-          organizationId, grid.recurrenceExpression, grid.startsOn, grid.seriesEnd,
-          grid.timezone, grid.occurrenceCount, actor.id,
-        ],
-      )
-      const recurrenceRuleId = rule.rows[0].id
-      const insertedGrid = await client.query(
-        `INSERT INTO schedule_grids
-          (organization_id, name, unit_id, professional_id, modality_id, weekday, local_start_time,
-           duration_minutes, capacity, timezone, starts_on, occurrence_count, recurrence_rule_id, purpose)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-         RETURNING id`,
-        [
-          organizationId, grid.name, grid.unitId, grid.professionalId, grid.modalityId,
-          grid.weekday, grid.localStartTime, grid.durationMinutes, grid.capacity, grid.timezone,
-          grid.startsOn, grid.occurrenceCount, recurrenceRuleId, grid.purpose ?? 'regular',
-        ],
-      )
-      const gridId = insertedGrid.rows[0].id
-      for (const [occurrenceIndex, occurrence] of grid.occurrences.entries()) {
-        const inserted = await client.query(
-          `INSERT INTO appointments
-            (organization_id, unit_id, modality_id, professional_id, recurrence_rule_id, occurrence_index,
-             starts_at, ends_at, capacity, appointment_type)
-           VALUES ($1, $2, $3, $4, $5, $6,
-                   make_timestamptz($7, $8, $9, $10, $11, 0, $12),
-                   make_timestamptz($7, $8, $9, $10, $11, 0, $12) + $13 * interval '1 minute',
-                   $14, 'class')
+      const entries = Array.isArray(grid.entries) && grid.entries.length > 0
+        ? grid.entries
+        : [{
+            name: grid.name,
+            weekday: grid.weekday,
+            occurrences: grid.occurrences,
+            seriesEnd: grid.seriesEnd,
+          }]
+      const createdIds = []
+      let totalAppointments = 0
+      for (const entry of entries) {
+        const rule = await client.query(
+          `INSERT INTO recurrence_rules
+            (organization_id, recurrence_expression, series_start, series_end, timezone,
+             frequency, interval_count, occurrence_count, created_by_membership_id)
+           VALUES ($1, $2, $3, $4, $5, 'weekly', 1, $6, $7)
            RETURNING id`,
           [
-            organizationId, grid.unitId, grid.modalityId, grid.professionalId, recurrenceRuleId,
-            occurrenceIndex, occurrence.year, occurrence.month, occurrence.day, occurrence.hour,
-            occurrence.minute, grid.timezone, grid.durationMinutes, grid.capacity,
+            organizationId, grid.recurrenceExpression, grid.startsOn, entry.seriesEnd,
+            grid.timezone, grid.occurrenceCount, actor.id,
           ],
         )
-        if (!inserted.rowCount) {
-          throw new ServiceError(400, 'INVALID_APPOINTMENT_REFERENCE', 'A modalidade da turma não está disponível.')
+        const recurrenceRuleId = rule.rows[0].id
+        const insertedGrid = await client.query(
+          `INSERT INTO schedule_grids
+            (organization_id, name, unit_id, professional_id, modality_id, weekday, local_start_time,
+             duration_minutes, capacity, timezone, starts_on, occurrence_count, recurrence_rule_id, purpose)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+           RETURNING id`,
+          [
+            organizationId, entry.name, grid.unitId, grid.professionalId, grid.modalityId,
+            entry.weekday, grid.localStartTime, grid.durationMinutes, grid.capacity, grid.timezone,
+            grid.startsOn, grid.occurrenceCount, recurrenceRuleId, grid.purpose ?? 'regular',
+          ],
+        )
+        const gridId = insertedGrid.rows[0].id
+        for (const [occurrenceIndex, occurrence] of entry.occurrences.entries()) {
+          const inserted = await client.query(
+            `INSERT INTO appointments
+              (organization_id, unit_id, modality_id, professional_id, recurrence_rule_id, occurrence_index,
+               starts_at, ends_at, capacity, appointment_type)
+             VALUES ($1, $2, $3, $4, $5, $6,
+                     make_timestamptz($7, $8, $9, $10, $11, 0, $12),
+                     make_timestamptz($7, $8, $9, $10, $11, 0, $12) + $13 * interval '1 minute',
+                     $14, 'class')
+             RETURNING id`,
+            [
+              organizationId, grid.unitId, grid.modalityId, grid.professionalId, recurrenceRuleId,
+              occurrenceIndex, occurrence.year, occurrence.month, occurrence.day, occurrence.hour,
+              occurrence.minute, grid.timezone, grid.durationMinutes, grid.capacity,
+            ],
+          )
+          if (!inserted.rowCount) {
+            throw new ServiceError(400, 'INVALID_APPOINTMENT_REFERENCE', 'A modalidade da turma não está disponível.')
+          }
+          await this.#appendScheduleMutation(client, {
+            organizationId, actor, appointmentId: inserted.rows[0].id,
+            action: 'class.created', appointmentType: 'class', scope: 'series',
+          })
+          totalAppointments += 1
         }
-        await this.#appendScheduleMutation(client, {
-          organizationId, actor, appointmentId: inserted.rows[0].id,
-          action: 'class.created', appointmentType: 'class', scope: 'series',
+        await appendAuditEvent(client, {
+          organizationId, actorMembershipId: actor.id, action: 'schedule_grid.created',
+          targetType: 'schedule_grid', targetId: gridId,
+          minimalMetadata: { name: entry.name, weekday: entry.weekday, capacity: grid.capacity },
         })
+        createdIds.push(gridId)
       }
-      await appendAuditEvent(client, {
-        organizationId, actorMembershipId: actor.id, action: 'schedule_grid.created',
-        targetType: 'schedule_grid', targetId: gridId,
-        minimalMetadata: { name: grid.name, weekday: grid.weekday, capacity: grid.capacity },
-      })
-      const listed = await client.query(
-        `SELECT grid.id FROM schedule_grids grid WHERE grid.organization_id = $1 AND grid.id = $2`,
-        [organizationId, gridId],
-      )
       return {
-        id: listed.rows[0].id,
-        appointmentsCreated: grid.occurrences.length,
+        id: createdIds[0],
+        ids: createdIds,
+        gridsCreated: createdIds.length,
+        appointmentsCreated: totalAppointments,
       }
     })
   }

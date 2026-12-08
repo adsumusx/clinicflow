@@ -159,10 +159,13 @@ export function ScheduleOperations({
   const [selectedEnrollClassId, setSelectedEnrollClassId] = useState('')
   const [extraPeriods, setExtraPeriods] = useState<Array<{ start: string; end: string }>>([])
   const [gridEditor, setGridEditor] = useState(false)
+  const [gridWeekdays, setGridWeekdays] = useState<number[]>([1])
   const [grids, setGrids] = useState<ScheduleGridRecord[]>([])
   const organization = session?.organizations.find(({ id }) => id === session.organizationId)
+  const isAdmin = organization?.roleCode === 'owner' || organization?.roleCode === 'admin'
   const canRead = organization?.permissions.includes('schedule.read') ?? false
   const canManage = organization?.permissions.includes('schedule.manage') ?? false
+  const canManageAvailability = canManage && isAdmin
 
   async function load(extraStart?: string) {
     if (!session?.organizationId || !canRead) { setLoading(false); return }
@@ -476,18 +479,31 @@ export function ScheduleOperations({
 
   const creatingAppointment = appointmentEditor && !appointment
   const creatingRule = ruleEditor && !rule
+  function toggleGridWeekday(dayNumber: number) {
+    setGridWeekdays((current) => (
+      current.includes(dayNumber)
+        ? current.filter((item) => item !== dayNumber)
+        : [...current, dayNumber].sort((a, b) => a - b)
+    ))
+  }
+
   async function saveGrid(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!session?.organizationId) return
     const data = new FormData(event.currentTarget)
     setError(null)
+    if (gridWeekdays.length === 0) {
+      setError('Selecione ao menos um dia da semana para a grade.')
+      return
+    }
     try {
       const created = await createScheduleGrid(session.organizationId, {
         name: String(data.get('name') ?? ''),
         professionalId: String(data.get('professionalId')),
         unitId: String(data.get('unitId')),
         modalityId: String(data.get('modalityId') || ''),
-        weekday: Number(data.get('weekday')),
+        weekday: gridWeekdays[0],
+        weekdays: gridWeekdays,
         localStartTime: clock(String(data.get('localStartTime') ?? '')) ?? '',
         durationMinutes: Number(data.get('durationMinutes')),
         capacity: Number(data.get('capacity')),
@@ -496,7 +512,10 @@ export function ScheduleOperations({
         timezone: 'America/Sao_Paulo',
         purpose: (String(data.get('purpose') || 'regular') as ScheduleGridPurpose),
       })
-      setMessage(`Grade criada. ${created.appointmentsCreated} turmas vazias foram disponibilizadas na agenda.`)
+      const gridsCount = created.gridsCreated ?? gridWeekdays.length
+      setMessage(gridsCount > 1
+        ? `${gridsCount} grades criadas. ${created.appointmentsCreated} turmas vazias foram disponibilizadas na agenda.`
+        : `Grade criada. ${created.appointmentsCreated} turmas vazias foram disponibilizadas na agenda.`)
       setGridEditor(false)
       await load(String(data.get('startsOn') ?? ''))
     } catch (requestError) {
@@ -531,6 +550,7 @@ export function ScheduleOperations({
     setAppointment(null)
     setRuleEditor(false)
     setRule(null)
+    setGridWeekdays([1])
     setGridEditor((open) => !open)
   }
   function selectAvailability() {
@@ -578,7 +598,7 @@ export function ScheduleOperations({
         <Button type="button" variant="secondary" aria-pressed={creatingAppointment && appointmentMode === 'class'} onClick={() => selectAppointmentMode('class')}>Nova turma</Button>
         <Button type="button" variant="secondary" aria-pressed={creatingAppointment && appointmentMode === 'series'} onClick={() => selectAppointmentMode('series')}>Nova série</Button>
         <Button type="button" variant="secondary" aria-pressed={gridEditor} onClick={selectGrid}>Nova grade</Button>
-        <Button type="button" variant="secondary" aria-pressed={creatingRule} onClick={selectAvailability}>Disponibilidade</Button>
+        {canManageAvailability && <Button type="button" variant="secondary" aria-pressed={creatingRule} onClick={selectAvailability}>Disponibilidade</Button>}
       </div>}
     </header>
     {message && <p className="schedule-operations__message" role="status">{message}</p>}
@@ -737,7 +757,32 @@ export function ScheduleOperations({
       <label>Profissional da grade<select name="professionalId" required defaultValue=""><option value="" disabled>Selecione</option>{schedule.professionals.map((item) => <option key={item.id} value={item.id}>{item.displayName}</option>)}</select></label>
       <label>Unidade da grade<select name="unitId" required defaultValue=""><option value="" disabled>Selecione</option>{schedule.units.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
       <label>Modalidade<select name="modalityId" required defaultValue=""><option value="" disabled>Selecione</option>{(schedule.modalities ?? []).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select><small>Uma turma de Pilates aceita qualquer plano ou pacote de Pilates.</small></label>
-      <label>Dia da grade<select name="weekday" defaultValue={1}>{weekdays.slice(1).map((name, index) => <option key={name} value={index + 1}>{name}</option>)}</select></label>
+      <fieldset className="weekday-picker">
+        <legend>Dias da semana da grade</legend>
+        <div className="weekday-picker__shortcuts">
+          <button type="button" onClick={() => setGridWeekdays([1, 2, 3, 4, 5])}>Seg a Sex</button>
+          <button type="button" onClick={() => setGridWeekdays([1, 3, 5])}>Seg, Qua e Sex</button>
+          <button type="button" onClick={() => setGridWeekdays([2, 4])}>Ter e Qui</button>
+          <button type="button" onClick={() => setGridWeekdays([1, 2, 3, 4, 5, 6, 7])}>Todos os dias</button>
+        </div>
+        <div className="weekday-picker__options">
+          {weekdays.slice(1).map((name, index) => {
+            const dayNumber = index + 1
+            const checked = gridWeekdays.includes(dayNumber)
+            return (
+              <label key={name} className={`weekday-picker__option${checked ? ' weekday-picker__option--selected' : ''}`}>
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={() => toggleGridWeekday(dayNumber)}
+                />
+                <span>{name}</span>
+              </label>
+            )
+          })}
+        </div>
+        <small>Selecione um ou mais dias para replicar esta mesma grade automaticamente no horário informado.</small>
+      </fieldset>
       <label>Horário da turma<input name="localStartTime" type="time" required defaultValue="08:00" /></label>
       <label>Duração em minutos<input name="durationMinutes" type="number" required min={5} max={1440} defaultValue={50} /></label>
       <label>Capacidade da turma<input name="capacity" type="number" required min={2} max={10000} defaultValue={4} /></label>
@@ -750,7 +795,7 @@ export function ScheduleOperations({
 
     {visibleAppointments.some((item) => (item.waitlist?.length ?? 0) > 0) && <Card title="Filas de interesse" description="A ordem é preservada e somente uma vaga é oferecida por turma."><ul className="schedule-list">{visibleAppointments.flatMap((item) => (item.waitlist ?? []).map((entry) => <li key={entry.id}><div><strong>{item.service.name} · {entry.position}º</strong><span>{entry.client.fullName}</span><small>{entry.status === 'offered' ? `Oferta ativa até ${new Date(entry.offer!.expiresAt).toLocaleString('pt-BR')}` : 'Aguardando uma vaga'}</small></div></li>))}</ul></Card>}
 
-    {ruleEditor && <Card title={rule ? 'Alterar disponibilidade' : 'Nova disponibilidade'} description="Expedientes e intervalos podem ser replicados para vários dias da semana; férias e indisponibilidades usam datas."><form key={rule?.id ?? 'new-rule'} className="schedule-form" onSubmit={saveRule}>
+    {canManageAvailability && ruleEditor && <Card title={rule ? 'Alterar disponibilidade' : 'Nova disponibilidade'} description="Expedientes e intervalos podem ser replicados para vários dias da semana; férias e indisponibilidades usam datas."><form key={rule?.id ?? 'new-rule'} className="schedule-form" onSubmit={saveRule}>
       <label>Tipo<select name="kind" value={ruleKind} onChange={(event) => setRuleKind(event.target.value as AvailabilityKind)}>{Object.entries(kinds).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
       <label>Profissional<select name="professionalId" required defaultValue={rule?.professionalId ?? ''}><option value="" disabled>Selecione</option>{availability.professionals.map((item) => <option key={item.id} value={item.id}>{item.displayName}</option>)}</select></label>
       <label>Unidade<select name="unitId" required defaultValue={rule?.unitId ?? ''}><option value="" disabled>Selecione</option>{availability.units.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
@@ -832,7 +877,7 @@ export function ScheduleOperations({
       <div><Button type="submit">Salvar disponibilidade</Button><Button type="button" variant="secondary" onClick={() => { setRuleEditor(false); setExtraPeriods([]) }}>Fechar</Button></div>
     </form></Card>}
 
-    <div className="schedule-operations__grid"><Card title="Agendamentos, turmas e séries" description="Recursos, capacidade e estados são validados de forma atômica.">{visibleAppointments.length === 0 ? <EmptyState title="Nenhum agendamento no período" description="Crie um atendimento, uma turma ou uma série semanal." /> : <ul className="schedule-list">{visibleAppointments.map((item) => <li key={item.id}><div><strong>{item.service.color && <i className="schedule-color-dot" style={{ backgroundColor: item.service.color }} aria-hidden="true" />}{item.grid ? `${item.grid.name} (${item.service.name})` : item.service.name} <StatusBadge tone={item.status === 'completed' ? 'success' : 'neutral'}>{item.status === 'completed' ? 'Concluído' : 'Agendado'}</StatusBadge> {item.appointmentType === 'class' && <StatusBadge tone={item.occupancy >= item.capacity ? 'warning' : 'success'}>Capacidade {item.capacity} · Reservados {item.occupancy} · Disponíveis {Math.max(item.capacity - item.occupancy, 0)}</StatusBadge>} {item.grid?.purpose && <StatusBadge tone="neutral">{purposeLabels[item.grid.purpose]}</StatusBadge>} {item.recurrence && <StatusBadge tone="neutral">Série · {item.recurrence.occurrenceIndex + 1}/{item.recurrence.count}</StatusBadge>}</strong><span>{new Date(item.startsAt).toLocaleString('pt-BR')} · {item.appointmentType === 'class' ? `${item.occupancy} participantes` : item.client?.fullName}</span><small>{item.professional.displayName} · {item.unit.name}{item.room ? ` · ${item.room.name}` : ''}{item.equipment.length ? ` · ${item.equipment.map(({ name, quantity }) => `${quantity}× ${name}`).join(', ')}` : ''}</small><div>{item.participants.map((participant) => <span key={participant.id}>{participant.client.fullName} · {participantStates[participant.status]} {canManage && item.status === 'scheduled' && (participant.status === 'booked' || participant.status === 'confirmed') && <>{participant.status === 'booked' && <button type="button" className="schedule-inline-action" onClick={() => void markParticipant(item, participant.id, 'confirmed')}>confirmar</button>}<button type="button" className="schedule-inline-action" onClick={() => void markParticipant(item, participant.id, 'attended')}>presente</button><button type="button" className="schedule-inline-action" onClick={() => void markParticipant(item, participant.id, 'absent')}>falta</button><button type="button" className="schedule-inline-action" onClick={() => void markParticipant(item, participant.id, 'cancelled')}>cancelar</button></>}{participant.status === 'attended' && <button type="button" className="schedule-inline-action" title="Lançar recebimento no Financeiro" onClick={() => { sessionStorage.setItem('prefill_receivable', JSON.stringify({ clientId: participant.client.id, description: `${item.service.name} · ${participant.client.fullName}` })); window.location.hash = 'finance' }}>cobrar / nota</button>}</span>)}{item.appointmentType === 'class' && canManage && item.status === 'scheduled' && item.occupancy < item.capacity && <form className="schedule-participant-form" onSubmit={(event) => void addParticipant(event, item)}><select name="clientId" required defaultValue=""><option value="" disabled>Adicionar cliente</option>{schedule.clients.filter((client) => !item.participants.some((participant) => participant.client.id === client.id && ['booked', 'confirmed', 'attended'].includes(participant.status))).map((client) => <option key={client.id} value={client.id}>{client.fullName}</option>)}</select><Button type="submit" variant="secondary">Incluir</Button></form>}</div></div>{canManage && item.status === 'scheduled' && <div>{item.appointmentType !== 'class' && <Button type="button" variant="secondary" onClick={() => { setAppointmentMode(item.recurrence ? 'series' : 'individual'); setAppointment(item); setSelectedProfessionalId(item.professional.id); setResourceUnitId(item.unit.id); setResourceRoomId(item.room?.id ?? ''); setSelectedServiceId(item.service.id ?? ''); setSelectedStartsAt(localValue(item.startsAt)); setAppointmentEditor(true) }}>Alterar</Button>}<Button type="button" variant="secondary" onClick={() => void removeAppointment(item)}>Cancelar</Button></div>}</li>)}</ul>}</Card>
-      <Card title="Disponibilidade e bloqueios" description="Férias, pausas e indisponibilidades têm precedência.">{availability.rules.length === 0 ? <EmptyState title="Nenhum expediente cadastrado" description="Cadastre um horário profissional antes de agendar." /> : <ul className="schedule-list">{availability.rules.map((item) => <li key={item.id}><div><strong>{item.color && <i className="schedule-color-dot" style={{ backgroundColor: item.color }} aria-hidden="true" />}{kinds[item.kind]} <StatusBadge tone={item.active ? 'success' : 'neutral'}>{item.active ? 'Ativa' : 'Inativa'}</StatusBadge>{item.attendanceMode && item.attendanceMode !== 'any' && <StatusBadge tone="neutral">{attendanceModeLabels[item.attendanceMode]}</StatusBadge>}</strong><span>{item.label ?? item.professionalName}{(item.serviceName || item.modalityName) ? ` · ${item.serviceName ?? item.modalityName}` : ''}</span><small>{item.weekday ? `${weekdays[item.weekday]}, ${item.localStartTime?.slice(0, 5)}–${item.localEndTime?.slice(0, 5)}` : `${new Date(item.startsAt!).toLocaleString('pt-BR')}–${new Date(item.endsAt!).toLocaleString('pt-BR')}`} · {item.professionalName} · {item.unitName}{item.kind === 'working_hours' && item.clientLimit ? ` · até ${item.clientLimit} ${item.clientLimit === 1 ? 'cliente' : 'clientes'}` : ''}</small></div>{canManage && <div><Button type="button" variant="secondary" onClick={() => { setRule(item); setRuleKind(item.kind); setRuleAttendanceMode(item.attendanceMode ?? ''); setRuleClientLimit(item.clientLimit ?? 1); setRuleEditor(true) }}>Editar</Button><Button type="button" variant="secondary" onClick={() => void toggleRule(item)}>{item.active ? 'Inativar' : 'Ativar'}</Button></div>}</li>)}</ul>}</Card></div>
+    <div className={`schedule-operations__grid${isAdmin ? '' : ' schedule-operations__grid--single'}`}><Card title="Agendamentos, turmas e séries" description="Recursos, capacidade e estados são validados de forma atômica.">{visibleAppointments.length === 0 ? <EmptyState title="Nenhum agendamento no período" description="Crie um atendimento, uma turma ou uma série semanal." /> : <ul className="schedule-list">{visibleAppointments.map((item) => <li key={item.id}><div><strong>{item.service.color && <i className="schedule-color-dot" style={{ backgroundColor: item.service.color }} aria-hidden="true" />}{item.grid ? `${item.grid.name} (${item.service.name})` : item.service.name} <StatusBadge tone={item.status === 'completed' ? 'success' : 'neutral'}>{item.status === 'completed' ? 'Concluído' : 'Agendado'}</StatusBadge> {item.appointmentType === 'class' && <StatusBadge tone={item.occupancy >= item.capacity ? 'warning' : 'success'}>Capacidade {item.capacity} · Reservados {item.occupancy} · Disponíveis {Math.max(item.capacity - item.occupancy, 0)}</StatusBadge>} {item.grid?.purpose && <StatusBadge tone="neutral">{purposeLabels[item.grid.purpose]}</StatusBadge>} {item.recurrence && <StatusBadge tone="neutral">Série · {item.recurrence.occurrenceIndex + 1}/{item.recurrence.count}</StatusBadge>}</strong><span>{new Date(item.startsAt).toLocaleString('pt-BR')} · {item.appointmentType === 'class' ? `${item.occupancy} participantes` : item.client?.fullName}</span><small>{item.professional.displayName} · {item.unit.name}{item.room ? ` · ${item.room.name}` : ''}{item.equipment.length ? ` · ${item.equipment.map(({ name, quantity }) => `${quantity}× ${name}`).join(', ')}` : ''}</small><div>{item.participants.map((participant) => <span key={participant.id}>{participant.client.fullName} · {participantStates[participant.status]} {canManage && item.status === 'scheduled' && (participant.status === 'booked' || participant.status === 'confirmed') && <>{participant.status === 'booked' && <button type="button" className="schedule-inline-action" onClick={() => void markParticipant(item, participant.id, 'confirmed')}>confirmar</button>}<button type="button" className="schedule-inline-action" onClick={() => void markParticipant(item, participant.id, 'attended')}>presente</button><button type="button" className="schedule-inline-action" onClick={() => void markParticipant(item, participant.id, 'absent')}>falta</button><button type="button" className="schedule-inline-action" onClick={() => void markParticipant(item, participant.id, 'cancelled')}>cancelar</button></>}{participant.status === 'attended' && <button type="button" className="schedule-inline-action" title="Lançar recebimento no Financeiro" onClick={() => { sessionStorage.setItem('prefill_receivable', JSON.stringify({ clientId: participant.client.id, description: `${item.service.name} · ${participant.client.fullName}` })); window.location.hash = 'finance' }}>cobrar / nota</button>}</span>)}{item.appointmentType === 'class' && canManage && item.status === 'scheduled' && item.occupancy < item.capacity && <form className="schedule-participant-form" onSubmit={(event) => void addParticipant(event, item)}><select name="clientId" required defaultValue=""><option value="" disabled>Adicionar cliente</option>{schedule.clients.filter((client) => !item.participants.some((participant) => participant.client.id === client.id && ['booked', 'confirmed', 'attended'].includes(participant.status))).map((client) => <option key={client.id} value={client.id}>{client.fullName}</option>)}</select><Button type="submit" variant="secondary">Incluir</Button></form>}</div></div>{canManage && item.status === 'scheduled' && <div>{item.appointmentType !== 'class' && <Button type="button" variant="secondary" onClick={() => { setAppointmentMode(item.recurrence ? 'series' : 'individual'); setAppointment(item); setSelectedProfessionalId(item.professional.id); setResourceUnitId(item.unit.id); setResourceRoomId(item.room?.id ?? ''); setSelectedServiceId(item.service.id ?? ''); setSelectedStartsAt(localValue(item.startsAt)); setAppointmentEditor(true) }}>Alterar</Button>}<Button type="button" variant="secondary" onClick={() => void removeAppointment(item)}>Cancelar</Button></div>}</li>)}</ul>}</Card>
+      {isAdmin && <Card title="Disponibilidade e bloqueios" description="Férias, pausas e indisponibilidades têm precedência.">{availability.rules.length === 0 ? <EmptyState title="Nenhum expediente cadastrado" description="Cadastre um horário profissional antes de agendar." /> : <ul className="schedule-list">{availability.rules.map((item) => <li key={item.id}><div><strong>{item.color && <i className="schedule-color-dot" style={{ backgroundColor: item.color }} aria-hidden="true" />}{kinds[item.kind]} <StatusBadge tone={item.active ? 'success' : 'neutral'}>{item.active ? 'Ativa' : 'Inativa'}</StatusBadge>{item.attendanceMode && item.attendanceMode !== 'any' && <StatusBadge tone="neutral">{attendanceModeLabels[item.attendanceMode]}</StatusBadge>}</strong><span>{item.label ?? item.professionalName}{(item.serviceName || item.modalityName) ? ` · ${item.serviceName ?? item.modalityName}` : ''}</span><small>{item.weekday ? `${weekdays[item.weekday]}, ${item.localStartTime?.slice(0, 5)}–${item.localEndTime?.slice(0, 5)}` : `${new Date(item.startsAt!).toLocaleString('pt-BR')}–${new Date(item.endsAt!).toLocaleString('pt-BR')}`} · {item.professionalName} · {item.unitName}{item.kind === 'working_hours' && item.clientLimit ? ` · até ${item.clientLimit} ${item.clientLimit === 1 ? 'cliente' : 'clientes'}` : ''}</small></div>{canManageAvailability && <div><Button type="button" variant="secondary" onClick={() => { setRule(item); setRuleKind(item.kind); setRuleAttendanceMode(item.attendanceMode ?? ''); setRuleClientLimit(item.clientLimit ?? 1); setRuleEditor(true) }}>Editar</Button><Button type="button" variant="secondary" onClick={() => void toggleRule(item)}>{item.active ? 'Inativar' : 'Ativar'}</Button></div>}</li>)}</ul>}</Card>}</div>
   </section>
 }

@@ -264,6 +264,7 @@ export interface ScheduleGridInput {
   unitId: string
   modalityId: string
   weekday: number
+  weekdays?: number[]
   localStartTime: string
   durationMinutes: number
   capacity: number
@@ -278,7 +279,10 @@ export function listScheduleGrids(organizationId: string) {
 }
 
 export function createScheduleGrid(organizationId: string, input: ScheduleGridInput) {
-  return apiRequest<{ id: string; appointmentsCreated: number }>(`${base(organizationId)}/schedule-grids`, {
-    method: 'POST', body: JSON.stringify(input),
-  })
+  return apiRequest<{ id: string; ids?: string[]; gridsCreated?: number; appointmentsCreated: number }>(
+    `${base(organizationId)}/schedule-grids`,
+    {
+      method: 'POST', body: JSON.stringify(input),
+    },
+  )
 }

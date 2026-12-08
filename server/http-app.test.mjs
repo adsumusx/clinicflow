@@ -812,6 +812,7 @@ describe('rotas HTTP de push', () => {
     const service = {
       listPlans: vi.fn(async () => [{ id: 'plan-1', name: 'Plano Mensal' }]),
       createPlan: vi.fn(async () => ({ id: 'plan-1', name: 'Plano Mensal' })),
+      updatePlan: vi.fn(async () => ({ id: 'plan-1', name: 'Plano Mensal Ajustado', priceCents: 28000, active: false })),
       listClientContracts: vi.fn(async () => [{ id: contractId, name: 'Plano Mensal' }]),
       createClientContract: vi.fn(async () => ({ id: contractId, name: 'Plano Mensal' })),
       updateClientContract: vi.fn(async () => ({ id: contractId, status: 'cancelled' })),
@@ -824,6 +825,13 @@ describe('rotas HTTP de push', () => {
     expect(listPlansRes.status).toBe(200)
     expect(service.listPlans).toHaveBeenCalledWith('session-token', orgId)
 
+    const listAllPlansRes = makeResponse()
+    await handler(makeRequest({
+      method: 'GET', url: `/api/organizations/${orgId}/plans?includeInactive=true`, headers,
+    }), listAllPlansRes)
+    expect(listAllPlansRes.status).toBe(200)
+    expect(service.listPlans).toHaveBeenCalledWith('session-token', orgId, { includeInactive: true })
+
     const createPlanRes = makeResponse()
     await handler(makeRequest({
       method: 'POST', url: `/api/organizations/${orgId}/plans`,
@@ -831,6 +839,15 @@ describe('rotas HTTP de push', () => {
     }), createPlanRes)
     expect(createPlanRes.status).toBe(201)
     expect(service.createPlan).toHaveBeenCalledWith('session-token', orgId, { name: 'Plano Mensal', priceCents: 25000 })
+
+    const planId = 'aaaaaaaa-7100-4000-8000-000000000001'
+    const updatePlanRes = makeResponse()
+    await handler(makeRequest({
+      method: 'PATCH', url: `/api/organizations/${orgId}/plans/${planId}`,
+      body: { priceCents: 28000, active: false }, headers,
+    }), updatePlanRes)
+    expect(updatePlanRes.status).toBe(200)
+    expect(service.updatePlan).toHaveBeenCalledWith('session-token', orgId, planId, { priceCents: 28000, active: false })
 
     const listContractsRes = makeResponse()
     await handler(makeRequest({ method: 'GET', url: `/api/organizations/${orgId}/clients/${clientId}/contracts`, headers }), listContractsRes)

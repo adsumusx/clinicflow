@@ -17,6 +17,7 @@ export {
   listReplacementCredits,
   updateClient,
   updateClientContract,
+  updatePlan,
   updateProfessional,
   type ClientClinicalRecord,
   type ClientContractRecord,
@@ -31,4 +32,5 @@ export {
   type ReplacementCreditRecord,
   type ReplacementCreditsResponse,
   type UpdateContractInput,
+  type UpdatePlanInput,
 } from './clientsApi'
